@@ -4,7 +4,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from .actions import ACTION_SCHEMA, RejectedOutput, apply_fix, parse_action
+from .actions import ACTION_SCHEMA, RejectedOutput, apply_fix, is_repair, parse_action
 from .builder import BuildError, build
 from .config import Budget, Limits
 from .diagnostics import hints
@@ -13,6 +13,7 @@ from .llm import LLMClient, LLMError
 from .mesh import Mesh
 from .prompt import system_prompt, user_prompt
 from .render import render_top_down
+from .repair import repair
 
 REQUIRED_KEYS = ("id", "footprint", "ground_z")
 
@@ -49,7 +50,7 @@ class Harness:
         bdir = self.out_dir / bid
         bdir.mkdir(parents=True, exist_ok=True)
         start = time.monotonic()
-        prior, failure_types = self._prior_attempts(building)
+        prior, failure_types, current = self._prior_attempts(building)
 
         def finish(outcome: str, steps: int, **extra) -> dict:
             result = {"building_id": bid, "outcome": outcome, "provenance": "agent",
@@ -71,6 +72,11 @@ class Harness:
         last_spec = None
         prev_score, best = None, None  # best = (score, step, mesh_path)
         ref_images, last_render = self._ref_images(building), None
+        # `current` is the mesh fix_part works on: the pipeline's last mesh until the agent builds one.
+        origin = "pipeline" if current else None
+        if current:
+            last_render = str(bdir / "prior.png")
+            render_top_down(current, Path(last_render))
         deadline = start + self.budget.max_minutes * 60
         step = 0
         stop = "step budget exhausted"
@@ -83,13 +89,13 @@ class Harness:
             log = {"step": step, "action": None, "error": None, "mesh_path": None, "gate": None}
             images = list(ref_images)
             if last_render:
-                images.append(("Top-down render of your last build (north up, lighter = higher):",
+                images.append(("Top-down render of the current mesh (north up, lighter = higher):",
                                last_render))
             messages = [
                 {"role": "system", "content": self.system},
                 {"role": "user", "content": user_prompt(
                     building, prior, self._history(digest), self.budget.max_steps - step + 1,
-                    [p["name"] for p in last_spec["parts"]] if last_spec else None,
+                    _mesh_state(origin, last_spec),
                     [label.rstrip(":") for label, _ in images])},
             ]
             log["prompt"], log["images"] = messages, images  # paths only; pixels are not logged
@@ -110,16 +116,29 @@ class Harness:
                     self._log(bdir, log, t0)
                     return finish("human_review", step, stopped_by="give_up",
                                   diagnosis=action["diagnosis"])
-                spec = (action["geometry"] if label == "rebuild_full"
-                        else apply_fix(last_spec, action))
-                mesh = build(spec, building["footprint"], building["ground_z"], self.limits)
+                if is_repair(action):
+                    if current is None:
+                        raise RejectedOutput("there is no mesh to repair; use rebuild_full")
+                    spec = None
+                    mesh, notes = repair(current)
+                    if not notes:
+                        raise RejectedOutput("repair found nothing to fix in the current mesh; "
+                                             "change the shape with rebuild_full instead")
+                    log["repair"] = notes
+                    brief = "repair: " + "; ".join(notes)
+                else:
+                    spec = (action["geometry"] if label == "rebuild_full"
+                            else apply_fix(last_spec, action))
+                    mesh = build(spec, building["footprint"], building["ground_z"], self.limits)
+                    brief = _brief(spec)
             except (RejectedOutput, BuildError) as e:
                 log["error"] = str(e)
                 digest.append(f"- step {step}: {label} -> REJECTED: {e}")
                 self._log(bdir, log, t0)
                 continue
 
-            last_spec = spec
+            last_spec, current = spec, mesh
+            origin = "agent" if spec else "repaired"
             mesh_path = bdir / f"step_{step:02d}.obj"
             mesh.write_obj(mesh_path)
             last_render = str(mesh_path.with_suffix(".png"))
@@ -140,7 +159,7 @@ class Harness:
                     best = (score, step, str(mesh_path))
                 prev_score = score
             what = label + (f"({action['target']})" if label == "fix_part" else "")
-            digest.append(f"- step {step}: {what} [{_brief(spec)}] -> FAIL: "
+            digest.append(f"- step {step}: {what} [{brief}] -> FAIL: "
                           + "; ".join(failure_reasons(report)) + trend + _hint_text(step_hints))
 
         summary = (f"{stop} after {step} steps. Initial failures: "
@@ -177,21 +196,24 @@ class Harness:
                 out.append((label, str(path)))
         return out
 
-    def _prior_attempts(self, building: dict) -> tuple[list[str], list[str]]:
-        """LLM-readable lines for the pipeline's earlier attempts, and their failed checks."""
-        lines, types = [], Counter()
+    def _prior_attempts(self, building: dict) -> tuple[list[str], list[str], Mesh | None]:
+        """LLM-readable lines for the pipeline's earlier attempts, their failed checks,
+        and the mesh of the latest attempt that has one (the starting point for repair)."""
+        lines, types, last_mesh = [], Counter(), None
         for att in building.get("attempts") or []:
             reasons = att.get("reasons")
             mesh_path = Path(building.get("_queue_dir", ".")) / att["mesh_path"] if att.get("mesh_path") else None
-            if reasons is None and mesh_path and mesh_path.exists():
-                mesh = Mesh.read_obj(mesh_path)
+            mesh = Mesh.read_obj(mesh_path) if mesh_path and mesh_path.exists() else None
+            if mesh and mesh.faces:
+                last_mesh = mesh
+            if reasons is None and mesh:
                 report = self.gate.evaluate(mesh, building)
                 reasons = failure_reasons(report) + [_hint_text(hints(mesh, building)).strip(" |")]
                 types.update(c.name for c in report.failed)
             types.update(att.get("failed_checks") or [])
             lines.append(f"- {att.get('route', '?')}: " + ("; ".join(r for r in reasons if r) if reasons
                          else att.get("note") or "failed, no gate report"))
-        return lines, sorted(types)
+        return lines, sorted(types), last_mesh
 
     def _history(self, digest: list[str]) -> str:
         """Running digest, newest kept; oldest dropped to stay within the context budget."""
@@ -210,6 +232,17 @@ class Harness:
         log["seconds"] = round(time.monotonic() - t0, 3)
         with open(bdir / "steps.jsonl", "a") as f:
             f.write(json.dumps(log, ensure_ascii=False) + "\n")
+
+
+def _mesh_state(origin: str | None, last_spec: dict | None) -> str:
+    if last_spec:
+        return (f"Current mesh: your last build, parts {[p['name'] for p in last_spec['parts']]}. "
+                "fix_part can replace one part.")
+    if origin:
+        whose = "the pipeline's last attempt" if origin == "pipeline" else "your repaired mesh"
+        return (f"Current mesh: {whose}. It has no parts. fix_part with target \"mesh\" and geometry "
+                "null repairs its topology in code and keeps its shape; rebuild_full replaces it.")
+    return "No current mesh: fix_part is not available, use rebuild_full."
 
 
 def _hint_text(step_hints: list[str]) -> str:

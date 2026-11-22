@@ -42,7 +42,7 @@ def dsm_summary(building: dict, cells: int = 12) -> str:
 
 
 def user_prompt(building: dict, prior: list[str], history: str, steps_left: int,
-                last_parts: list[str] | None, attached: list[str] = ()) -> str:
+                mesh_state: str, attached: list[str] = ()) -> str:
     height = building.get("height_m")
     lines = [
         f"Building: {building['id']}",
@@ -61,8 +61,7 @@ def user_prompt(building: dict, prior: list[str], history: str, steps_left: int,
         "Your steps so far:",
         history or "- none yet",
         "",
-        f"Parts in your last build: {last_parts}" if last_parts else
-        "You have no build yet, so fix_part is not available.",
+        mesh_state,
         f"Steps left including this one: {steps_left}",
         "Answer with one JSON object.",
     ]

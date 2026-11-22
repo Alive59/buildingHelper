@@ -11,6 +11,7 @@ import jsonschema
 from .builder import GEOMETRY_SCHEMA
 
 ACTIONS = ("rebuild_full", "fix_part", "give_up")
+REPAIR_TARGET = "mesh"
 
 ACTION_SCHEMA = {
     "type": "object",
@@ -19,7 +20,8 @@ ACTION_SCHEMA = {
     "properties": {
         "action": {"enum": list(ACTIONS)},
         "reason": {"type": "string", "description": "why this action, citing the gate report"},
-        "target": {"type": ["string", "null"], "description": "part name, for fix_part"},
+        "target": {"type": ["string", "null"],
+                   "description": "fix_part: a part name to replace, or \"mesh\" with geometry null to repair"},
         "geometry": {"anyOf": [GEOMETRY_SCHEMA, {"type": "null"}]},
         "diagnosis": {"type": ["string", "null"], "description": "required for give_up"},
     },
@@ -47,6 +49,10 @@ def parse_action(raw: str) -> dict:
     if kind == "give_up":
         if not (action["diagnosis"] or "").strip():
             raise RejectedOutput("give_up requires a non-empty diagnosis")
+    elif is_repair(action):
+        if action["target"] != REPAIR_TARGET:
+            raise RejectedOutput(f'fix_part with geometry null is a repair and needs target "{REPAIR_TARGET}"; '
+                                 "to replace a part, give its replacement in geometry")
     else:
         if action["geometry"] is None:
             raise RejectedOutput(f"{kind} requires geometry")
@@ -57,6 +63,11 @@ def parse_action(raw: str) -> dict:
                 raise RejectedOutput("fix_part geometry must contain exactly one part: "
                                      "the replacement for the target")
     return action
+
+
+def is_repair(action: dict) -> bool:
+    """fix_part without geometry: the harness repairs the current mesh in code."""
+    return action["action"] == "fix_part" and action["geometry"] is None
 
 
 def apply_fix(last_spec: dict | None, action: dict) -> dict:

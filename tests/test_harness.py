@@ -12,6 +12,7 @@ from exception_agent.harness import Harness
 from exception_agent.llm import OpenAICompatLLM, StubLLM
 from exception_agent.mesh import Mesh
 from exception_agent.render import render_top_down
+from exception_agent.repair import repair
 
 ROOT = Path(__file__).resolve().parent.parent
 RECT = [[0, 0], [12, 0], [12, 8], [0, 8]]
@@ -168,3 +169,52 @@ def test_roof_image_render_and_height_reach_the_llm(tmp_path):
     assert [Path(p).name for _, p in img1] == ["roof.png"]
     assert [Path(p).name for _, p in img2] == ["roof.png", "step_01.png"]
     assert "top of your model is 5.0 m above ground; the given building height is 12 m (lod1)" in text2
+
+
+def topo_ok(mesh):
+    checks = {c.name: c.passed for c in StandInGate().evaluate(mesh, {"ground_z": 0.0}).checks}
+    return checks["watertight"] and checks["manifold"]
+
+
+def test_repair_fixes_small_defects_and_leaves_good_meshes_alone():
+    good = build({"parts": [part("gable")]}, RECT, 0.0)
+    assert repair(good)[1] == []
+
+    hole = Mesh(list(good.vertices), good.faces[:-1])
+    fixed, notes = repair(hole)
+    assert topo_ok(fixed) and notes == ["filled 1 holes (3 edges)"]
+
+    a, b, c = good.faces[0]
+    messy = Mesh(list(good.vertices) + [(50.0, 50.0, 50.0), tuple(v + 0.01 for v in good.vertices[a])],
+                 good.faces[1:] + [(len(good.vertices) + 1, b, c),   # same face through a near-duplicate vertex
+                                   good.faces[3],                    # duplicate face
+                                   (a, b, len(good.vertices))])      # stray fin
+    fixed, notes = repair(messy)
+    assert topo_ok(fixed) and len(fixed.faces) == len(good.faces)
+    assert sum(fixed.top_z_at(x, 4.0) for x in (2, 6, 10)) == pytest.approx(21.0, abs=0.05)  # shape kept
+
+
+def test_repair_action_runs_on_the_pipeline_mesh(tmp_path):
+    truth = build({"parts": [part("gable")]}, RECT, 0.0)
+    (tmp_path / "q").mkdir()
+    Mesh(list(truth.vertices), truth.faces[:-1]).write_obj(tmp_path / "q/gen.obj")
+    b = {"id": "X", "footprint": RECT, "ground_z": 0.0, "attempts": [{"route": "AR", "mesh_path": "gen.obj"}],
+         "_stub_reference": [[x + 0.5, y + 0.5, truth.top_z_at(x + 0.5, y + 0.5)] for x in range(12) for y in range(8)]}
+    (tmp_path / "q/X.json").write_text(json.dumps(b))
+    fix = json.loads(action(action="fix_part", target="mesh", geometry=None))
+    out = Harness(StubLLM({"X": [fix]}), StandInGate(), tmp_path / "out").run_queue(tmp_path / "q")
+    assert out["outcomes"] == {"accepted": 1} and out["rescue_by_prior_failure_type"]["watertight"]["accepted"] == 1
+    step = json.loads((tmp_path / "out/X/steps.jsonl").read_text())
+    assert step["repair"] == ["filled 1 holes (3 edges)"]
+    assert "Current mesh: the pipeline's last attempt" in step["prompt"][1]["content"]
+    assert Path(step["images"][0][1]).name == "prior.png"
+
+
+def test_repair_rejections(tmp_path):
+    with pytest.raises(RejectedOutput, match='needs target "mesh"'):
+        parse_action(action(action="fix_part", target="main", geometry=None))
+    fix = json.loads(action(action="fix_part", target="mesh", geometry=None))
+    b = {"id": "X", "footprint": RECT, "ground_z": 0.0}
+    h = Harness(StubLLM({"X": [fix, json.loads(action()), fix]}), StandInGate(), tmp_path, Budget(max_steps=3))
+    summary = h.run_building(b)["summary"]
+    assert "no mesh to repair" in summary and "repair found nothing to fix" in summary

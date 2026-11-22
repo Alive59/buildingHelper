@@ -42,6 +42,7 @@ Needs `numpy`.
 | `harness.py` | loop, budget, outcomes, per-step logging, run summary |
 | `actions.py` | action schema, validation, permission check, `fix_part` |
 | `builder.py` | parametric spec → closed mesh (flat / shed / gable / hip) |
+| `repair.py` | code-only topology repair behind `fix_part` with target `mesh` |
 | `gate.py` | gate interface (topology + BRICE), stand-in gate, failure-reason formatter |
 | `diagnostics.py` | placeholder scorer; optional DSM and footprint hints (not gate conditions) |
 | `prompt.py`, `guidance.md` | per-step prompt; edit `guidance.md` for the guidance |
