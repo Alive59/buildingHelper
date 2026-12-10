@@ -1,0 +1,179 @@
+"""One command for the real-model run on the server: import, run, zip.
+
+    python -m exception_agent.server_run --cases <cases_dir> --model <served model name>
+
+1. checks that the endpoint answers and serves the model (GET <base-url>/models),
+2. imports every case folder under --cases into --queue (default data/queue12),
+3. runs the harness on that queue into --out (default runs/qwen12),
+4. copies the queue into <out>/queue and writes <out>/run_info.json,
+5. zips <out> into <out>.zip, the one file to bring back for analysis.
+
+It refuses to write into a run directory that already has results; --fresh
+moves the old one aside to <out>.prev-<time> first.
+"""
+import argparse
+import json
+import platform
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+from .config import Budget
+from .gate import StandInGate
+from .harness import Harness
+from .import_cases import import_case
+from .llm import OpenAICompatLLM, StubLLM
+
+DEFAULT_MODEL = "Qwen3.8-Flash-Next"
+
+
+class SetupError(RuntimeError):
+    """Something to fix before the run can start; the message says what."""
+
+
+def served_models(base_url: str, api_key: str = "none", timeout_s: float = 10.0) -> list[str]:
+    req = urllib.request.Request(base_url.rstrip("/") + "/models",
+                                 headers={"Authorization": f"Bearer {api_key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            data = json.load(resp)
+    except Exception as e:
+        raise SetupError(f"endpoint {base_url} did not answer GET /models: {type(e).__name__}: {e}") from e
+    return [m.get("id", "?") for m in data.get("data", [])]
+
+
+def preflight(base_url: str, model: str, api_key: str = "none") -> None:
+    models = served_models(base_url, api_key)
+    if models and model not in models:
+        raise SetupError(f"model {model!r} is not served at {base_url}; served: {models}. "
+                         "Pass the served name with --model.")
+
+
+def find_cases(cases_dir: Path) -> list[Path]:
+    if not cases_dir.is_dir():
+        raise SetupError(f"cases directory not found: {cases_dir}")
+    cases = sorted(d for d in cases_dir.iterdir() if (d / "meta.json").is_file())
+    if not cases:
+        raise SetupError(f"no case folders (with meta.json) under {cases_dir}")
+    return cases
+
+
+def prepare_out(out: Path, fresh: bool) -> Path | None:
+    """Make sure `out` is empty. Returns where an old run was moved, if any."""
+    if out.exists() and any(out.iterdir()):
+        if not fresh:
+            raise SetupError(f"{out} already has results; pass --fresh to move it aside, "
+                             "or choose another --out")
+        moved = out.with_name(f"{out.name}.prev-{time.strftime('%Y%m%d-%H%M%S')}")
+        out.rename(moved)
+        return moved
+    return None
+
+
+def import_queue(cases: list[Path], queue: Path, use_gt: bool = True) -> list[str]:
+    queue.mkdir(parents=True, exist_ok=True)
+    ids = []
+    for d in cases:
+        e = import_case(d, queue, use_gt=use_gt)
+        ids.append(e["id"])
+        print(f"  {e['id']}: {len(e['footprint'])} footprint vertices, "
+              f"{len(e['dsm_samples'])} height samples", flush=True)
+    stray = sorted(p.stem for p in queue.glob("*.json") if p.stem not in ids)
+    if stray:
+        raise SetupError(f"{queue} also holds entries not in --cases: {stray}. "
+                         "Remove them or use another --queue, so only these cases run.")
+    return ids
+
+
+def git_commit() -> str | None:
+    try:
+        return subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True,
+                              cwd=Path(__file__).resolve().parent, timeout=5).stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def zip_run(out: Path) -> Path:
+    archive = shutil.make_archive(str(out), "zip", root_dir=out.parent, base_dir=out.name)
+    return Path(archive)
+
+
+def run(a: argparse.Namespace) -> Path:
+    cases = find_cases(a.cases)
+    if a.llm == "openai" and not a.skip_preflight:
+        print(f"[1/4] checking {a.base_url} serves {a.model}", flush=True)
+        preflight(a.base_url, a.model, a.api_key)
+    moved = prepare_out(a.out, a.fresh)
+    if moved:
+        print(f"      previous run moved to {moved}", flush=True)
+
+    print(f"[2/4] importing {len(cases)} cases into {a.queue}", flush=True)
+    ids = import_queue(cases, a.queue, use_gt=not a.no_gt)
+
+    if a.llm == "stub":
+        llm = StubLLM(json.loads(a.stub_script.read_text()) if a.stub_script else {})
+    else:
+        llm = OpenAICompatLLM(a.base_url, a.model, a.api_key, a.json_mode, max_tokens=a.max_tokens,
+                              vision=not a.no_vision, extra_body=a.extra_body)
+    budget = Budget(a.steps, a.minutes)
+    info = {"started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cases": ids,
+            "llm": a.llm, "model": a.model if a.llm == "openai" else "stub",
+            "base_url": a.base_url if a.llm == "openai" else None,
+            "json_mode": a.json_mode, "vision": not a.no_vision, "extra_body": a.extra_body,
+            "max_tokens": a.max_tokens, "budget": {"steps": budget.max_steps, "minutes": budget.max_minutes},
+            "gt_reference": not a.no_gt, "git_commit": git_commit(),
+            "python": platform.python_version(), "host": platform.node()}
+
+    print(f"[3/4] running the harness into {a.out}", flush=True)
+    t0 = time.monotonic()
+    summary = Harness(llm, StandInGate(), a.out, budget).run_queue(a.queue)
+    info.update(finished=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                wall_seconds=round(time.monotonic() - t0, 1), summary=summary)
+    shutil.copytree(a.queue, a.out / "queue", dirs_exist_ok=True)
+    (a.out / "run_info.json").write_text(json.dumps(info, indent=2, ensure_ascii=False))
+    print(json.dumps(summary, indent=2), flush=True)
+
+    archive = zip_run(a.out)
+    print(f"[4/4] wrote {archive} ({archive.stat().st_size / 1e6:.1f} MB)", flush=True)
+    if summary["outcomes"].get("unrecoverable"):
+        print("note: some cases are unrecoverable; if the endpoint failed mid-run, "
+              "check <out>/<case>/outcome.json before trusting the results", flush=True)
+    return archive
+
+
+def parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="exception_agent.server_run", description=__doc__.splitlines()[0])
+    p.add_argument("--cases", type=Path, required=True, help="directory of gen-model case folders")
+    p.add_argument("--queue", type=Path, default=Path("data/queue12"))
+    p.add_argument("--out", type=Path, default=Path("runs/qwen12"))
+    p.add_argument("--fresh", action="store_true", help="move an existing --out aside instead of stopping")
+    p.add_argument("--llm", choices=["openai", "stub"], default="openai")
+    p.add_argument("--stub-script", type=Path, help="stub LLM only: JSON {building_id: [actions]}")
+    p.add_argument("--base-url", default="http://localhost:8000/v1")
+    p.add_argument("--model", default=DEFAULT_MODEL, help="model name as the server serves it")
+    p.add_argument("--api-key", default="none")
+    p.add_argument("--json-mode", choices=["schema", "object", "none"], default="schema")
+    p.add_argument("--max-tokens", type=int, default=2048)
+    p.add_argument("--no-vision", action="store_true", help="do not send images to the LLM")
+    p.add_argument("--extra-body", type=json.loads, default={},
+                   help='JSON merged into each request, e.g. \'{"chat_template_kwargs": {"enable_thinking": false}}\'')
+    p.add_argument("--steps", type=int, default=Budget.max_steps)
+    p.add_argument("--minutes", type=float, default=Budget.max_minutes)
+    p.add_argument("--no-gt", action="store_true", help="import without the GT-derived scorer reference")
+    p.add_argument("--skip-preflight", action="store_true", help="do not check GET /models first")
+    return p
+
+
+def main(argv: list[str] | None = None) -> None:
+    try:
+        run(parser().parse_args(argv))
+    except SetupError as e:
+        print(f"error: {e}", file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()

@@ -35,6 +35,45 @@ map as text hints, and the failed generation as the prior attempt, which the
 harness re-gates. GT feeds only the placeholder scorer. `data/` is git-ignored.
 Needs `numpy`.
 
+## Server run (12 cases, real model)
+
+On the server, with the model behind an OpenAI-compatible endpoint (vLLM,
+llama.cpp server, Ollama, LM Studio) and the 12 case folders in `<cases_dir>`:
+
+```bash
+pip install -r requirements.txt
+python -m exception_agent.server_run --cases <cases_dir> --model <served model name> --base-url http://localhost:8000/v1
+```
+
+This checks that the endpoint serves the model, imports the cases into
+`data/queue12`, runs the harness into `runs/qwen12`, and writes
+`runs/qwen12.zip` (run logs, meshes, renders, the queue and `run_info.json`
+with model, settings and git commit). Bring back that one zip.
+
+- `--model` must match the name in `GET <base-url>/models`; the default is
+  `Qwen3.8-Flash-Next` and the preflight lists the served names if it differs.
+- To turn off thinking on a Qwen chat template (vLLM), add
+  `--extra-body '{"chat_template_kwargs": {"enable_thinking": false}}'`. With
+  thinking on, raise `--max-tokens` (default 2048) so the JSON is not cut off.
+- If the server rejects JSON-schema output, add `--json-mode object`.
+- An existing `runs/qwen12` is never overwritten: `--fresh` moves it to
+  `runs/qwen12.prev-<time>` first.
+
+Then, on any machine:
+
+```bash
+python -m exception_agent.analyze runs/qwen12.zip
+```
+
+prints the case table and writes `runs/qwen12_analysis/`: `report.md` (run
+info, totals, case and step tables), `cases.csv`, `steps.csv`, and
+`cases/<id>.md` with each step's prompt, images sent, raw output, parsed action,
+gate report and hints. Steps are classed `gated`, `give_up`, `invalid_output`
+(not valid JSON or schema), `rejected` (valid, but the build or repair was
+refused) or `endpoint_error`. The valid output rate is the share of steps that
+are neither `invalid_output` nor `endpoint_error`. A run directory works in
+place of the zip.
+
 ## Layout
 
 | file | role |
@@ -49,6 +88,8 @@ Needs `numpy`.
 | `llm.py` | stub LLM and OpenAI-compatible client (text + images) |
 | `render.py` | top-down render of each build, sent back to the LLM |
 | `import_cases.py` | case folders → queue entries |
+| `server_run.py` | one command on the server: preflight, import, run, zip |
+| `analyze.py` | returned run or zip → case and step tables, per-case detail |
 | `config.py` | thresholds, budget, limits (frozen) |
 
 ## Input and output
