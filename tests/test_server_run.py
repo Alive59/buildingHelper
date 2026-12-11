@@ -23,8 +23,8 @@ def gable(eave=6.0, rise=3.0):
 
 
 def to_obj_frame(mesh: Mesh) -> Mesh:
-    """World (x east, y north, z up) -> case OBJ frame (y up, z = -north, tile offset)."""
-    return Mesh([(x - ORIGIN[0] + 5.0, z, -(y - ORIGIN[1]) + 7.0) for x, y, z in mesh.vertices], list(mesh.faces))
+    """World (x east, y north, z up) -> case OBJ frame (y up, z = +north, tile offset)."""
+    return Mesh([(x - ORIGIN[0] + 5.0, z, (y - ORIGIN[1]) + 7.0) for x, y, z in mesh.vertices], list(mesh.faces))
 
 
 def make_case(case_dir: Path, name: str = "case_A") -> None:
@@ -196,3 +196,39 @@ def test_import_with_gt_dsm(tmp_path):
     zs = [z for _, _, z in gt["dsm_samples"]]
     assert zs and 6.0 - 1e-6 <= min(zs) and max(zs) <= 9.0 + 1e-6
     assert gt["footprint"] == pred["footprint"]
+
+
+def test_import_keeps_north_up_on_an_asymmetric_footprint(tmp_path):
+    """An L-shape is not its own mirror: GT plan, nDSM samples and footprint must agree."""
+    from exception_agent.import_cases import import_case
+    L = [[0, 0], [20, 0], [20, 6], [6, 6], [6, 16], [0, 16]]
+    d = tmp_path / "cases" / "case_L"
+    d.mkdir(parents=True)
+    world = [[x + ORIGIN[0], y + ORIGIN[1]] for x, y in L]
+    flat = {"parts": [{"name": "main", "footprint": None, "eave_height": 8.0,
+                       "roof": {"type": "flat", "rise": 0.0, "ridge_axis": None, "upslope_azimuth_deg": None}}]}
+    gt = build(flat, world, 0.0)
+    to_obj_frame(gt).write_obj(d / "gt_lod2.obj")
+    to_obj_frame(gt).write_obj(d / "ship_gen.obj")
+    (d / "meta.json").write_text(json.dumps({"case": "case_L", "height_m": 8.0}))
+    (d / "footprint.geojson").write_text(json.dumps({"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {},
+         "geometry": {"type": "Polygon", "coordinates": [[world + [world[0]]]]}}]}))
+    # nDSM in array order, row 0 = south: fill the L's cells.
+    res = 20 / 122.0
+    c = (np.arange(128) + 0.5 - 64) * res
+    gx, gy = np.meshgrid(c + 10, c + 8)  # bbox centre (10, 8)
+    inside = ((gx >= 0) & (gx <= 20) & (gy >= 0) & (gy <= 6)) | ((gx >= 0) & (gx <= 6) & (gy >= 0) & (gy <= 16))
+    np.save(d / "ndsm_pred.npy", np.where(inside, 0.9, -1.0))
+    for dsm in ("pred", "gt"):
+        e = import_case(d, tmp_path / f"q_{dsm}", dsm=dsm)
+        fp = e["footprint"]
+        local_gt = Mesh.read_obj(tmp_path / f"q_{dsm}" / e["_gt_mesh"])
+
+        def in_l(x, y):  # local frame: L shifted by the bbox centre
+            x, y = x + 10, y + 8
+            return (0 <= x <= 20 and 0 <= y <= 6) or (0 <= x <= 6 and 0 <= y <= 16)
+        assert all(in_l(x, y) or min(abs(x + 10 - 6), abs(y + 8 - 6)) < 0.5 for x, y, _ in e["dsm_samples"])
+        assert local_gt.top_z_at(-7.0, 6.0) is not None      # north-west arm
+        assert local_gt.top_z_at(7.0, 6.0) is None           # north-east is empty
+        assert [-10.0, -8.0] in fp and [10.0, -8.0] in fp

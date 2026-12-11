@@ -6,11 +6,15 @@ Each case folder holds meta.json, footprint.geojson, crop_model.png,
 ndsm_pred.npy/.png, ship_gen.obj (the failed generation) and gt_lod2.obj.
 
 Frames. Queue entries use metres, +x east, +y north, z up, origin at the centre
-of the footprint bounding box. The OBJ files are y-up with z = -north and a
+of the footprint bounding box. The OBJ files are y-up with z = +north and a
 tile offset, recovered here by matching the GT bounding box to the footprint.
-ndsm_pred is 128 x 128, north up, with the longer bounding-box side spanning
-122 px; its values in [-1, 1] are read as (v + 1) / 2 * height_m. Both were
-inferred from the 12 reference cases (mask IoU 0.96-0.99 against GT).
+ndsm_pred is 128 x 128 with row 0 at the SOUTH edge (array order, not image
+order), the longer bounding-box side spanning 122 px; its values in [-1, 1]
+are read as (v + 1) / 2 * height_m. The height-map image given to the LLM is
+re-drawn from it north up. Checked on the 12 reference cases against the
+footprint, which is the only input in true orientation by construction: GT
+plan IoU 0.96-1.00 and nDSM samples 96-100 % inside (2026-12-11). Before
+337dee0+1 the meshes and the nDSM were both mirrored north-south.
 
 By default GT is used only for the hidden scorer references the LLM never sees:
 `_stub_reference` (height samples, placeholder scorer) and `_gt_mesh` (the GT
@@ -73,37 +77,34 @@ def import_case(case_dir: Path, queue_dir: Path, use_gt: bool = True, step_px: i
     files.mkdir(parents=True, exist_ok=True)
     gt = Mesh.read_obj(case_dir / "gt_lod2.obj")
     gv = np.asarray(gt.vertices)
-    off_x, off_z = lo[0] - gv[:, 0].min(), -hi[1] - gv[:, 2].min()
+    off_x, off_z = lo[0] - gv[:, 0].min(), lo[1] - gv[:, 2].min()
 
     def to_local(mesh: Mesh) -> Mesh:
-        return Mesh([(x + off_x - centre[0], -(z + off_z) - centre[1], y) for x, y, z in mesh.vertices],
+        return Mesh([(x + off_x - centre[0], z + off_z - centre[1], y) for x, y, z in mesh.vertices],
                     list(mesh.faces))
 
     to_local(Mesh.read_obj(case_dir / "ship_gen.obj")).write_obj(files / "gen.obj")
     local_gt = to_local(gt)
     refs = {}
-    for key, src in (("roof_image", "crop_model.png"), ("height_map_image", "ndsm_pred.png")):
-        if key == "height_map_image" and dsm == "gt":
-            continue
-        if (case_dir / src).is_file():
-            shutil.copy(case_dir / src, files / src)
-            refs[key] = f"files/{name}/{src}"
+    if (case_dir / "crop_model.png").is_file():  # roof image, north up
+        shutil.copy(case_dir / "crop_model.png", files / "crop_model.png")
+        refs["roof_image"] = f"files/{name}/crop_model.png"
 
-    # Sample points on the nDSM pixel grid, in the local frame.
+    # Sample points on the nDSM pixel grid, in the local frame (array row 0 = south).
     res = float((hi - lo).max()) / NDSM_SPAN_PX
     idx = np.arange(step_px // 2, 128, step_px)
     cols, rows = np.meshgrid(idx, idx)
-    xs, ys = (cols + 0.5 - 64) * res, -(rows + 0.5 - 64) * res
+    xs, ys = (cols + 0.5 - 64) * res, (rows + 0.5 - 64) * res
 
     if dsm == "gt":
         # GT roof surface on the full 128 px grid (image) and on the sample grid (text);
         # heights above the queue's ground_z = 0, the same frame the gate scores in.
         full = np.arange(128)
-        gx, gy = np.meshgrid((full + 0.5 - 64) * res, -(full + 0.5 - 64) * res)
+        gx, gy = np.meshgrid((full + 0.5 - 64) * res, (full + 0.5 - 64) * res)
         grid = top_heights(local_gt, gx, gy)
         height = float(np.nanmax(grid)) if np.isfinite(grid).any() else float(meta["height_m"])
         img = np.where(np.isnan(grid), 0.0, 40 + 215 * np.clip(np.nan_to_num(grid), 0, None) / max(height, 1e-6))
-        write_gray_png(img, files / "dsm_gt.png")
+        write_gray_png(np.flipud(img), files / "dsm_gt.png")  # image row 0 = north
         refs["height_map_image"] = f"files/{name}/dsm_gt.png"
         vals = grid[rows, cols]
         inside = ~np.isnan(vals)
@@ -113,6 +114,9 @@ def import_case(case_dir: Path, queue_dir: Path, use_gt: bool = True, step_px: i
         ndsm = np.load(case_dir / "ndsm_pred.npy", allow_pickle=False)
         inside = ndsm[rows, cols] > -0.99
         vals = (ndsm[rows, cols] + 1) / 2 * height
+        img = np.where(ndsm > -0.99, 40 + 215 * (np.clip(ndsm, -1, 1) + 1) / 2, 0.0)
+        write_gray_png(np.flipud(img), files / "ndsm_pred_northup.png")
+        refs["height_map_image"] = f"files/{name}/ndsm_pred_northup.png"
         height_source, dsm_label = "prediction", "Predicted height map"
     entry = {
         "id": name, "source_id": meta.get("id"), "footprint": footprint, "ground_z": 0.0,
