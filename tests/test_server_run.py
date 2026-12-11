@@ -103,7 +103,7 @@ def test_one_command_run_against_an_openai_endpoint(tmp_path, cases):
     try:
         server_run.main(["--cases", str(cases), "--queue", str(tmp_path / "data/queue12"),
                          "--out", str(tmp_path / "runs/qwen12"), "--base-url", srv.url, "--model", "qwen-test",
-                         "--extra-body", '{"chat_template_kwargs": {"enable_thinking": false}}'])
+                         "--extra-body", '{"chat_template_kwargs": {"enable_thinking": false}}', "--scorer", "stub"])
     finally:
         srv.close()
     run = tmp_path / "runs/qwen12"
@@ -128,7 +128,7 @@ def test_one_command_run_against_an_openai_endpoint(tmp_path, cases):
     assert (a["case"], a["outcome"], a["actions"], a["gated"]) == ("case_A", "accepted", "fix_part(mesh)", 1)
     assert (b["outcome"], b["stopped_by"], b["invalid_output"], b["gated"]) == ("human_review", "give_up", 1, 1)
     assert b["actions"] == "invalid_output > rebuild_full[1: flat] > give_up"
-    assert b["final"] == "out of ideas" and b["best_brice"] is not None
+    assert b["final"] == "out of ideas" and b["best_score"] is not None and b["score_name"] == "brice"
     assert result["totals"]["steps"] == 4 and result["totals"]["valid_output_rate"] == 0.75
     steps = {(s["case"], s["step"]): s for s in result["steps"]}
     assert steps[("case_A", 1)]["repair"].startswith("filled 1 holes")
@@ -145,7 +145,7 @@ def test_one_command_run_against_an_openai_endpoint(tmp_path, cases):
 
 
 def test_run_refuses_to_overwrite_and_fresh_moves_it_aside(tmp_path, cases):
-    args = ["--cases", str(cases), "--queue", str(tmp_path / "q"), "--out", str(tmp_path / "runs/r"), "--llm", "stub"]
+    args = ["--cases", str(cases), "--queue", str(tmp_path / "q"), "--out", str(tmp_path / "runs/r"), "--llm", "stub", "--scorer", "stub"]
     server_run.main(args)
     with pytest.raises(SystemExit) as e:
         server_run.main(args)

@@ -44,17 +44,28 @@ class Gate(Protocol):
 
 
 class StandInGate:
+    """similarity returns a score, None (not evaluated) or (score, data); data is kept on the
+    check (e.g. BMQI sub-scores). score_name names the check: "brice" or "bmqi"."""
+
     def __init__(self, thresholds: GateThresholds = GateThresholds(),
-                 similarity: Callable[[Mesh, dict], float | None] = stub_similarity):
-        self.thresholds, self.similarity = thresholds, similarity
+                 similarity: Callable[[Mesh, dict], float | None | tuple] = stub_similarity,
+                 score_name: str = "brice"):
+        self.thresholds, self.similarity, self.score_name = thresholds, similarity, score_name
+
+    @property
+    def score_min(self) -> float:
+        return getattr(self.thresholds, f"{self.score_name}_min")
 
     def evaluate(self, mesh: Mesh, building: dict) -> GateReport:
         th = self.thresholds
         checks = [Check("faces", len(mesh.faces) <= th.max_faces, len(mesh.faces), th.max_faces)]
         checks += self._topology(mesh)
-        score = self.similarity(mesh, building)
+        score, data = self.similarity(mesh, building), {}
+        if isinstance(score, tuple):
+            score, data = score
         # An unevaluated score fails: nothing is accepted on topology alone.
-        checks.append(Check("brice", score is not None and score >= th.brice_min, score, th.brice_min))
+        checks.append(Check(self.score_name, score is not None and score >= self.score_min,
+                            score, self.score_min, data))
         return GateReport(all(c.passed for c in checks), checks)
 
     @staticmethod
@@ -103,7 +114,17 @@ _REASONS = {
     "manifold": _manifold_reason,
     "brice": lambda c: ("BRICE could not be evaluated" if c.value is None
                         else f"BRICE {c.value:.2f} < {c.threshold:.2f} (similarity too low)"),
+    "bmqi": lambda c: _bmqi_reason(c),
 }
+
+
+def _bmqi_reason(c: Check) -> str:
+    if c.value is None:
+        return "BMQI could not be evaluated"
+    subs = c.data.get("subscores") or {}
+    low = sorted((v, k) for k, v in subs.items() if v < c.threshold)[:3]
+    lows = ", ".join(f"{k} {v:.2f}" for v, k in low)
+    return f"BMQI {c.value:.2f} < {c.threshold:.2f}" + (f" (lowest: {lows})" if lows else "")
 
 
 def failure_reasons(report: GateReport) -> list[str]:
@@ -115,7 +136,36 @@ def failure_reasons(report: GateReport) -> list[str]:
     return out
 
 
-def pass_conditions(th: GateThresholds) -> list[str]:
+SCORE_TEXT = {
+    "brice": "BRICE similarity score (against the roof image) >= {:g}",
+    "bmqi": ("BMQI index >= {:g}: the soft minimum of sub-scores in [0, 1] against a hidden "
+             "reference model (q_position footprint placement, q_cubic volume, q_typeR roof type "
+             "and pitch, q_geoR roof heights, q_topo / q_topoR closed solid and roof topology, "
+             "q_semantic wall lean, q_reg degenerate or sliver faces); the lowest sub-score decides"),
+}
+
+
+def pass_conditions(th: GateThresholds, score_name: str = "brice") -> list[str]:
     return ["watertight (no open boundary edges)", "manifold (every edge shared by exactly 2 faces)",
             f"at most {th.max_faces} triangle faces",
-            f"BRICE similarity score >= {th.brice_min}"]
+            SCORE_TEXT[score_name].format(getattr(th, f"{score_name}_min"))]
+
+
+SCORERS = ("stub", "bmqi", "bmqi-noref")
+
+
+def make_gate(scorer: str = "stub", score_min: float | None = None) -> StandInGate:
+    """stub: placeholder height score ("brice" check); bmqi: BMQI LoD2 against the hidden GT
+    mesh; bmqi-noref: BMQI LoD2 without a reference. score_min overrides the threshold."""
+    from dataclasses import replace
+    if scorer == "stub":
+        name, sim = "brice", stub_similarity
+    elif scorer in ("bmqi", "bmqi-noref"):
+        from .bmqi_score import BMQIScore
+        name, sim = "bmqi", BMQIScore(referenced=scorer == "bmqi")
+    else:
+        raise ValueError(f"scorer must be one of {SCORERS}, got {scorer!r}")
+    th = GateThresholds()
+    if score_min is not None:
+        th = replace(th, **{f"{name}_min": score_min})
+    return StandInGate(th, sim, name)

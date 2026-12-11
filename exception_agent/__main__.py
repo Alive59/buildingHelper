@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 from .config import Budget
-from .gate import StandInGate
+from .gate import SCORERS, make_gate
 from .harness import Harness
 from .llm import OpenAICompatLLM, StubLLM
 
@@ -21,6 +21,8 @@ def main() -> None:
     p.add_argument("--no-vision", action="store_true", help="do not send images to the LLM")
     p.add_argument("--extra-body", type=json.loads, default={},
                    help="JSON merged into each request, e.g. a server switch for thinking mode")
+    p.add_argument("--scorer", choices=SCORERS, default="stub")
+    p.add_argument("--score-min", type=float)
     p.add_argument("--steps", type=int, default=Budget.max_steps)
     p.add_argument("--minutes", type=float, default=Budget.max_minutes)
     a = p.parse_args()
@@ -30,7 +32,7 @@ def main() -> None:
     else:
         llm = OpenAICompatLLM(a.base_url, a.model, a.api_key, a.json_mode,
                               vision=not a.no_vision, extra_body=a.extra_body)
-    harness = Harness(llm, StandInGate(), a.out, Budget(a.steps, a.minutes))
+    harness = Harness(llm, make_gate(a.scorer, a.score_min), a.out, Budget(a.steps, a.minutes))
     print(json.dumps(harness.run_queue(a.queue), indent=2))
 
 

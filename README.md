@@ -42,6 +42,7 @@ llama.cpp server, Ollama, LM Studio) and the 12 case folders in `<cases_dir>`:
 
 ```bash
 pip install -r requirements.txt
+pip install "bmqi @ git+https://github.com/Alive59/BMQI.git"   # the gate score (private repo)
 python -m exception_agent.server_run --cases <cases_dir> --model <served model name> --base-url http://localhost:8000/v1
 ```
 
@@ -56,6 +57,11 @@ with model, settings and git commit). Bring back that one zip.
   `--extra-body '{"chat_template_kwargs": {"enable_thinking": false}}'`. With
   thinking on, raise `--max-tokens` (default 2048) so the JSON is not cut off.
 - If the server rejects JSON-schema output, add `--json-mode object`.
+- The gate score is BMQI (`--scorer bmqi`, default): `BMQILoD2` against the GT
+  mesh, which the LLM never sees, mesh only, no BRICE. The pass mark is
+  `bmqi_min = 0.8` in `config.py`, a guess (BMQI defines none); override with
+  `--score-min`. `--scorer bmqi-noref` scores without the GT; `--scorer stub` is
+  the old placeholder height score.
 - An existing `runs/qwen12` is never overwritten: `--fresh` moves it to
   `runs/qwen12.prev-<time>` first.
 
@@ -74,6 +80,16 @@ refused) or `endpoint_error`. The valid output rate is the share of steps that
 are neither `invalid_output` nor `endpoint_error`. A run directory works in
 place of the zip.
 
+To score a finished run's meshes with another scorer, without calling the LLM
+(unzip first; `--cases` re-imports the cases when the run's queue has no GT mesh):
+
+```bash
+python -m exception_agent.rescore runs/qwen12 --scorer bmqi --cases <cases_dir>
+```
+
+writes `runs/qwen12/rescore_bmqi/rescore.md` (per case: pipeline mesh score,
+best agent step, first step the gate would accept) and `rescore.csv` (per mesh).
+
 ## Layout
 
 | file | role |
@@ -90,6 +106,8 @@ place of the zip.
 | `import_cases.py` | case folders → queue entries |
 | `server_run.py` | one command on the server: preflight, import, run, zip |
 | `analyze.py` | returned run or zip → case and step tables, per-case detail |
+| `bmqi_score.py` | BMQI (mesh only) as the gate score |
+| `rescore.py` | re-score a finished run's meshes with another scorer |
 | `config.py` | thresholds, budget, limits (frozen) |
 
 ## Input and output
@@ -110,10 +128,12 @@ Outcomes: `accepted`; `human_review` (`stopped_by` = `give_up` or `budget`);
 ## Placeholders to replace
 
 - **Gate:** topology (watertight, manifold, 256 faces) plus one similarity score.
-  The topology checks are real. The score is **not BRICE**: it compares the mesh
-  with a hidden `_stub_reference` height field in the demo entries. Pass the real scorer as `StandInGate(similarity=...)`, or wrap the whole
-  pipeline gate in a class with `evaluate(mesh, building) -> GateReport`.
-- **Threshold:** `brice_min` in `config.py` is a guess.
+  The topology checks are real. The score is BMQI against the GT mesh (`--scorer
+  bmqi`) or the placeholder height score (`--scorer stub`, **not BRICE**). Neither
+  is BRICE against the roof image; scoring against GT is an evaluation set-up, not
+  something production has. Wrap the real pipeline gate in a class with
+  `evaluate(mesh, building) -> GateReport` when it exists.
+- **Thresholds:** `bmqi_min` and `brice_min` in `config.py` are guesses.
 - **Guidance:** `guidance.md` has TBD sections for the guideline criteria.
 - **Build format:** option (a), parametric parts. Parts are separate closed
   shells with no boolean union; gable and hip need a 4-vertex footprint.

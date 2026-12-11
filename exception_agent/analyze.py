@@ -67,11 +67,22 @@ def gate_failures(gate: dict | None) -> list[str]:
     return failure_reasons(report)
 
 
+SCORE_CHECKS = ("bmqi", "brice")
+
+
 def gate_value(gate: dict | None, name: str):
     for c in (gate or {}).get("checks", []):
         if c.get("name") == name:
             return c.get("value")
     return None
+
+
+def gate_score(gate: dict | None) -> tuple[str | None, float | None, dict]:
+    """The similarity check of a gate report: (name, value, sub-scores)."""
+    for c in (gate or {}).get("checks", []):
+        if c.get("name") in SCORE_CHECKS:
+            return c["name"], c.get("value"), (c.get("data") or {}).get("subscores") or {}
+    return None, None, {}
 
 
 def _action_label(action: dict | None) -> str:
@@ -92,12 +103,14 @@ def summarize_step(case_id: str, s: dict) -> dict:
     gate = s.get("gate")
     prompt = s.get("prompt") or []
     raw = s.get("raw_output")
+    score_name, score, subs = gate_score(gate)
     return {
         "case": case_id, "step": s.get("step"), "status": step_status(s),
         "action": _action_label(action), "reason": action.get("reason") or "",
         "error": s.get("error") or "",
         "gate_passed": None if gate is None else gate.get("passed"),
-        "brice": gate_value(gate, "brice"), "faces": gate_value(gate, "faces"),
+        "score_name": score_name or "", "score": score, "faces": gate_value(gate, "faces"),
+        "subscores": " ".join(f"{k}={v:.2f}" for k, v in sorted(subs.items(), key=lambda kv: kv[1])),
         "failures": "; ".join(gate_failures(gate)),
         "hints": "; ".join(s.get("hints") or []), "repair": "; ".join(s.get("repair") or []),
         "prompt_chars": sum(len(m.get("content") or "") for m in prompt if isinstance(m.get("content"), str)),
@@ -112,7 +125,7 @@ def summarize_case(case_dir: Path, steps: list[dict]) -> dict:
     outcome = json.loads(outcome_path.read_text()) if outcome_path.is_file() else {}
     rows = [summarize_step(case_dir.name, s) for s in steps]
     status = Counter(r["status"] for r in rows)
-    scores = [r["brice"] for r in rows if r["brice"] is not None]
+    scores = [r["score"] for r in rows if r["score"] is not None]
     return {
         "case": case_dir.name,
         "outcome": outcome.get("outcome", "missing"),
@@ -122,8 +135,9 @@ def summarize_case(case_dir: Path, steps: list[dict]) -> dict:
         "prior_failures": ",".join(outcome.get("prior_failure_types") or []),
         "gated": status["gated"], "invalid_output": status["invalid_output"],
         "rejected": status["rejected"], "endpoint_error": status["endpoint_error"],
-        "first_brice": scores[0] if scores else None,
-        "best_brice": max(scores) if scores else None,
+        "score_name": next((r["score_name"] for r in rows if r["score_name"]), ""),
+        "first_score": scores[0] if scores else None,
+        "best_score": max(scores) if scores else None,
         "actions": " > ".join(r["action"] or r["status"] for r in rows),
         "final": (outcome.get("diagnosis") or outcome.get("summary") or outcome.get("mesh_path") or "")
                  .splitlines()[0] if outcome else "",
@@ -157,8 +171,8 @@ def analyze(run_dir: Path) -> dict:
 # --- output --------------------------------------------------------------------
 
 CASE_COLS = ["case", "outcome", "stopped_by", "steps", "gated", "invalid_output", "rejected",
-             "endpoint_error", "first_brice", "best_brice", "prior_failures", "actions"]
-STEP_COLS = ["case", "step", "status", "action", "gate_passed", "brice", "failures", "error", "seconds"]
+             "endpoint_error", "score_name", "first_score", "best_score", "prior_failures", "actions"]
+STEP_COLS = ["case", "step", "status", "action", "gate_passed", "score", "failures", "error", "seconds"]
 
 
 def _cell(v, width: int = 80) -> str:
@@ -220,6 +234,8 @@ def case_markdown(case: dict, raw_steps: list[dict]) -> str:
             out += [md_table([{"check": c.get("name"), "passed": c.get("passed"), "value": c.get("value"),
                                "threshold": c.get("threshold")} for c in s["gate"].get("checks", [])],
                              ["check", "passed", "value", "threshold"]), ""]
+        if row["subscores"]:
+            out += [f"**Sub-scores ({row['score_name']}):** {row['subscores']}", ""]
         if row["hints"]:
             out += [f"**Hints:** {row['hints']}", ""]
         if s.get("mesh_path"):
@@ -270,7 +286,7 @@ def main(argv: list[str] | None = None) -> None:
         write_outputs(result, out)
     if not result["cases"]:
         raise SystemExit(f"no case folders found in {a.run}")
-    print(md_table(result["cases"], CASE_COLS[:10]))
+    print(md_table(result["cases"], CASE_COLS[:11]))
     print(f"\nvalid output rate {result['totals']['valid_output_rate']}; wrote {out}/report.md, "
           "cases.csv, steps.csv, cases/*.md")
 

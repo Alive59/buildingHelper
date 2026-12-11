@@ -23,7 +23,8 @@ class Harness:
                  budget: Budget = Budget(), limits: Limits = Limits()):
         self.llm, self.gate, self.out_dir = llm, gate, Path(out_dir)
         self.budget, self.limits = budget, limits
-        self.system = system_prompt(gate.thresholds)
+        self.score_name = getattr(gate, "score_name", "brice")
+        self.system = system_prompt(gate.thresholds, score_name=self.score_name)
 
     # --- queue ---------------------------------------------------------------
 
@@ -149,8 +150,8 @@ class Harness:
             self._log(bdir, log, t0)
             if report.passed:
                 return finish("accepted", step, mesh_path=str(mesh_path))
-            # BRICE is the only signal about shape, so show the LLM how it moves.
-            score = next((c.value for c in report.checks if c.name == "brice"), None)
+            # The score is the only signal about shape, so show the LLM how it moves.
+            score = next((c.value for c in report.checks if c.name == self.score_name), None)
             trend = ""
             if score is not None:
                 if prev_score is not None:

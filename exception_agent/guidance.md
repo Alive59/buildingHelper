@@ -3,14 +3,14 @@ Each turn you choose exactly one action and answer with one JSON object, nothing
 
 ## Decision criteria
 <!-- TBD (LIAO): criteria from 作業規程の準則 and 標準製品仕様書 -->
-- The gate judges topology and one similarity score (BRICE) against the roof image.
+- The gate judges topology and one similarity score, named in the quality gate below.
 - The score has no direction. Compare it with your earlier steps: keep changes that
   raised it, undo changes that lowered it.
 - Prefer the simplest roof type that passes the gate.
 
 ## Input data
 - Footprint: polygon vertices [x, y] in metres, local coordinates.
-- Roof image: attached when available, north up. BRICE is computed from it.
+- Roof image: attached when available, north up.
 - Render: a top-down view of your last build, north up. Compare it with the roof image:
   ridge direction, number of roof planes, parts at different heights.
 - Building height: from a prediction or from LoD1 data. It is the top of the building: keep your highest point close to it.

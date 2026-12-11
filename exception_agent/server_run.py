@@ -22,7 +22,7 @@ import urllib.request
 from pathlib import Path
 
 from .config import Budget
-from .gate import StandInGate
+from .gate import SCORERS, make_gate
 from .harness import Harness
 from .import_cases import import_case
 from .llm import OpenAICompatLLM, StubLLM
@@ -103,6 +103,10 @@ def zip_run(out: Path) -> Path:
 
 def run(a: argparse.Namespace) -> Path:
     cases = find_cases(a.cases)
+    try:
+        make_gate(a.scorer)  # check the scorer can load before anything runs
+    except ImportError as e:
+        raise SetupError(str(e)) from e
     if a.llm == "openai" and not a.skip_preflight:
         print(f"[1/4] checking {a.base_url} serves {a.model}", flush=True)
         preflight(a.base_url, a.model, a.api_key)
@@ -118,18 +122,20 @@ def run(a: argparse.Namespace) -> Path:
     else:
         llm = OpenAICompatLLM(a.base_url, a.model, a.api_key, a.json_mode, max_tokens=a.max_tokens,
                               vision=not a.no_vision, extra_body=a.extra_body)
+    gate = make_gate(a.scorer, a.score_min)
     budget = Budget(a.steps, a.minutes)
     info = {"started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cases": ids,
             "llm": a.llm, "model": a.model if a.llm == "openai" else "stub",
             "base_url": a.base_url if a.llm == "openai" else None,
             "json_mode": a.json_mode, "vision": not a.no_vision, "extra_body": a.extra_body,
             "max_tokens": a.max_tokens, "budget": {"steps": budget.max_steps, "minutes": budget.max_minutes},
-            "gt_reference": not a.no_gt, "git_commit": git_commit(),
+            "gt_reference": not a.no_gt, "scorer": a.scorer,
+            "score": {"name": gate.score_name, "min": gate.score_min}, "git_commit": git_commit(),
             "python": platform.python_version(), "host": platform.node()}
 
     print(f"[3/4] running the harness into {a.out}", flush=True)
     t0 = time.monotonic()
-    summary = Harness(llm, StandInGate(), a.out, budget).run_queue(a.queue)
+    summary = Harness(llm, gate, a.out, budget).run_queue(a.queue)
     info.update(finished=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                 wall_seconds=round(time.monotonic() - t0, 1), summary=summary)
     shutil.copytree(a.queue, a.out / "queue", dirs_exist_ok=True)
@@ -162,6 +168,9 @@ def parser() -> argparse.ArgumentParser:
                    help='JSON merged into each request, e.g. \'{"chat_template_kwargs": {"enable_thinking": false}}\'')
     p.add_argument("--steps", type=int, default=Budget.max_steps)
     p.add_argument("--minutes", type=float, default=Budget.max_minutes)
+    p.add_argument("--scorer", choices=SCORERS, default="bmqi",
+                   help="gate score: stub placeholder, bmqi (vs hidden GT mesh) or bmqi-noref")
+    p.add_argument("--score-min", type=float, help="override the score threshold")
     p.add_argument("--no-gt", action="store_true", help="import without the GT-derived scorer reference")
     p.add_argument("--skip-preflight", action="store_true", help="do not check GET /models first")
     return p

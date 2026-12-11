@@ -12,8 +12,9 @@ ndsm_pred is 128 x 128, north up, with the longer bounding-box side spanning
 122 px; its values in [-1, 1] are read as (v + 1) / 2 * height_m. Both were
 inferred from the 12 reference cases (mask IoU 0.96-0.99 against GT).
 
-GT is used only for `_stub_reference`, which the placeholder scorer reads and
-the LLM never sees. Pass --no-gt to leave it out.
+GT is used only for the hidden scorer references the LLM never sees:
+`_stub_reference` (height samples, placeholder scorer) and `_gt_mesh` (the GT
+mesh in the local frame, BMQI). Pass --no-gt to leave both out.
 """
 import argparse
 import json
@@ -82,6 +83,8 @@ def import_case(case_dir: Path, queue_dir: Path, use_gt: bool = True, step_px: i
         tops = [(x, y, local_gt.top_z_at(float(x), float(y))) for x, y in zip(xs.ravel(), ys.ravel())]
         entry["_stub_reference"] = [[round(float(x), 2), round(float(y), 2), round(z, 2)]
                                     for x, y, z in tops if z is not None]
+        local_gt.write_obj(files / "gt.obj")
+        entry["_gt_mesh"] = f"files/{name}/gt.obj"
     (queue_dir / f"{name}.json").write_text(json.dumps(entry) + "\n")
     return entry
 
