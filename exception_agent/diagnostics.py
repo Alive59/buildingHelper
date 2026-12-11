@@ -56,5 +56,6 @@ def hints(mesh: Mesh, building: dict) -> list[str]:
         if d > worst:
             worst, at = d, (x, y)
     if worst > 0.1:
-        out.append(f"source footprint vertex ({at[0]}, {at[1]}) is {worst:.1f} m from the nearest model vertex")
+        out.append(f"source footprint vertex ({at[0]}, {at[1]}) is {worst:.1f} m from the nearest vertex of this mesh "
+                   "(the mesh does not reach that footprint corner)")
     return out

@@ -145,6 +145,23 @@ SCORE_TEXT = {
 }
 
 
+def _passing_score(c: Check) -> str | None:
+    if c.name not in ("brice", "bmqi") or not c.passed or c.value is None:
+        return None
+    line = f"{c.name.upper()} {c.value:.2f} >= {c.threshold:.2f} (passes"
+    subs = (c.data or {}).get("subscores") or {}
+    if subs:
+        low = sorted((v, k) for k, v in subs.items())[:2]
+        line += "; lowest sub-scores: " + ", ".join(f"{k} {v:.2f}" for v, k in low)
+    return line + ")"
+
+
+def report_lines(report: GateReport) -> list[str]:
+    """Failure reasons, plus the similarity score when it passes: a mesh that fails only on
+    topology but scores well has the right shape, and the LLM needs to know that."""
+    return failure_reasons(report) + [line for c in report.checks if (line := _passing_score(c))]
+
+
 def pass_conditions(th: GateThresholds, score_name: str = "brice") -> list[str]:
     return ["watertight (no open boundary edges)", "manifold (every edge shared by exactly 2 faces)",
             f"at most {th.max_faces} triangle faces",

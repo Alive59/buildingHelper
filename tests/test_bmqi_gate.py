@@ -87,3 +87,21 @@ def _script(tmp_path: Path, script: dict) -> Path:
     path = tmp_path / "script.json"
     path.write_text(json.dumps(script))
     return path
+
+
+def test_prompt_shows_a_passing_score_on_a_leaky_pipeline_mesh(tmp_path):
+    b = entry(tmp_path)
+    q = Path(b["_queue_dir"])
+    good = build(gable(), RECT, 0.0)
+    Mesh(list(good.vertices), good.faces[:-1]).write_obj(q / "gen.obj")
+    b["attempts"] = [{"route": "AR", "mesh_path": "gen.obj"}]
+    seen = []
+
+    class Spy(StubLLM):
+        def complete(self, messages, schema, building_id, timeout_s, images=()):
+            seen.append(messages[1]["content"])
+            return super().complete(messages, schema, building_id, timeout_s)
+
+    Harness(Spy({}), make_gate("bmqi", score_min=0.5), tmp_path / "out").run_building(b)
+    line = next(x for x in seen[0].splitlines() if x.startswith("- AR:"))
+    assert "not watertight: 3 open boundary edges" in line and "BMQI 0.65 >= 0.50 (passes; lowest sub-scores: q_topo 0.60" in line

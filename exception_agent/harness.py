@@ -8,7 +8,7 @@ from .actions import ACTION_SCHEMA, RejectedOutput, apply_fix, is_repair, parse_
 from .builder import BuildError, build
 from .config import Budget, Limits
 from .diagnostics import hints
-from .gate import Gate, failure_reasons
+from .gate import Gate, failure_reasons, report_lines
 from .llm import LLMClient, LLMError
 from .mesh import Mesh
 from .prompt import system_prompt, user_prompt
@@ -161,7 +161,7 @@ class Harness:
                 prev_score = score
             what = label + (f"({action['target']})" if label == "fix_part" else "")
             digest.append(f"- step {step}: {what} [{brief}] -> FAIL: "
-                          + "; ".join(failure_reasons(report)) + trend + _hint_text(step_hints))
+                          + "; ".join(report_lines(report)) + trend + _hint_text(step_hints))
 
         summary = (f"{stop} after {step} steps. Initial failures: "
                    f"{', '.join(failure_types) or 'not recorded'}. Agent steps:\n"
@@ -209,7 +209,7 @@ class Harness:
                 last_mesh = mesh
             if reasons is None and mesh:
                 report = self.gate.evaluate(mesh, building)
-                reasons = failure_reasons(report) + [_hint_text(hints(mesh, building)).strip(" |")]
+                reasons = report_lines(report) + [_hint_text(hints(mesh, building)).strip(" |")]
                 types.update(c.name for c in report.failed)
             types.update(att.get("failed_checks") or [])
             lines.append(f"- {att.get('route', '?')}: " + ("; ".join(r for r in reasons if r) if reasons

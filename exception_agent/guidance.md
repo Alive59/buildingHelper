@@ -23,6 +23,9 @@ Each turn you choose exactly one action and answer with one JSON object, nothing
 - Hints, when present, compare your model with the footprint or DSM. They are not gate
   conditions, but they show which direction to change.
 - If the score does not respond to several different roof types, use `give_up`.
+- The gate report lists the similarity score even when it passes. A mesh whose score passes
+  and that fails only on topology already has the right shape: losing that shape costs more
+  than the topology defect. Compare any rebuild's score with the score you started from.
 - If the current mesh fails only on a few open or non-manifold edges and its shape matches the
   roof image, repair it first. Rebuild when the mesh is badly broken or the shape is wrong.
 - Do not repeat a build that already failed.
