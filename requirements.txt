@@ -1,2 +1,3 @@
 jsonschema
+pillow  # Taito kit importer (GeoTIFF)
 numpy

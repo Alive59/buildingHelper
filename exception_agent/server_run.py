@@ -73,11 +73,16 @@ def prepare_out(out: Path, fresh: bool) -> Path | None:
     return None
 
 
-def import_queue(cases: list[Path], queue: Path, use_gt: bool = True, dsm: str = "pred") -> list[str]:
+def import_queue(cases: list[Path], queue: Path, use_gt: bool = True, dsm: str = "pred",
+                 kit: str = "kashiwa") -> list[str]:
     queue.mkdir(parents=True, exist_ok=True)
     ids = []
     for d in cases:
-        e = import_case(d, queue, use_gt=use_gt, dsm=dsm)
+        if kit == "taito":
+            from .import_taito import import_taito_case
+            e = import_taito_case(d, queue, use_gt=use_gt)
+        else:
+            e = import_case(d, queue, use_gt=use_gt, dsm=dsm)
         ids.append(e["id"])
         print(f"  {e['id']}: {len(e['footprint'])} footprint vertices, "
               f"{len(e['dsm_samples'])} height samples", flush=True)
@@ -115,7 +120,7 @@ def run(a: argparse.Namespace) -> Path:
         print(f"      previous run moved to {moved}", flush=True)
 
     print(f"[2/4] importing {len(cases)} cases into {a.queue}", flush=True)
-    ids = import_queue(cases, a.queue, use_gt=not a.no_gt, dsm=a.dsm)
+    ids = import_queue(cases, a.queue, use_gt=not a.no_gt, dsm=a.dsm, kit=a.kit)
 
     if a.llm == "stub":
         llm = StubLLM(json.loads(a.stub_script.read_text()) if a.stub_script else {})
@@ -129,7 +134,7 @@ def run(a: argparse.Namespace) -> Path:
             "base_url": a.base_url if a.llm == "openai" else None,
             "json_mode": a.json_mode, "vision": not a.no_vision, "extra_body": a.extra_body,
             "max_tokens": a.max_tokens, "budget": {"steps": budget.max_steps, "minutes": budget.max_minutes},
-            "gt_reference": not a.no_gt, "dsm": a.dsm, "scorer": a.scorer,
+            "gt_reference": not a.no_gt, "kit": a.kit, "dsm": "measured" if a.kit == "taito" else a.dsm, "scorer": a.scorer,
             "score": {"name": gate.score_name, "min": gate.score_min}, "git_commit": git_commit(),
             "python": platform.python_version(), "host": platform.node()}
 
@@ -174,6 +179,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--no-gt", action="store_true", help="import without the GT-derived scorer reference")
     p.add_argument("--dsm", choices=["pred", "gt"], default="pred",
                    help="height inputs the LLM sees: pred (ndsm_pred, default) or gt (GT roof surface)")
+    p.add_argument("--kit", choices=["kashiwa", "taito"], default="kashiwa",
+                   help="case layout: kashiwa (gen-model cases) or taito (over-256 kit: measured dsm.tif; --dsm ignored)")
     p.add_argument("--skip-preflight", action="store_true", help="do not check GET /models first")
     return p
 

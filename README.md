@@ -65,6 +65,9 @@ with model, settings and git commit). Bring back that one zip.
 - `--dsm gt` feeds the LLM the GT roof surface instead of `ndsm_pred` (height samples, height
   map image and building height, labelled as ground truth); the footprint, roof image and gate
   do not change. Use it with its own `--out` and `--queue` to compare with the default `--dsm pred`.
+- `--kit taito` imports the Taito over-256 kit (`eval12_over256/taito_inputs12_over256_1127`): GT
+  footprint (regularized, holes dropped), the ortho cropped to it, the measured `dsm.tif` minus
+  `dsm_ground_m` as the height samples and image, `gen_imageonly.obj` as the prior attempt. Needs Pillow.
 - An existing `runs/qwen12` is never overwritten: `--fresh` moves it to
   `runs/qwen12.prev-<time>` first.
 
