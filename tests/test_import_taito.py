@@ -1,0 +1,86 @@
+"""Taito over-256 kit importer on a synthetic L-shaped case with a measured DSM."""
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+PIL = pytest.importorskip("PIL")
+from PIL import Image, TiffImagePlugin  # noqa: E402
+
+from exception_agent.builder import build  # noqa: E402
+from exception_agent.import_taito import import_taito_case  # noqa: E402
+from exception_agent.mesh import Mesh  # noqa: E402
+
+OFF = (-6349.0, -33800.0)
+X0, Y0 = -5900.0, -30900.0  # EPSG:6677 SW corner of the L
+L = [[0, 0], [20, 0], [20, 6], [6, 6], [6, 16], [0, 16]]
+
+
+def geotiff(path: Path, arr: np.ndarray, west: float, north: float, px: float) -> None:
+    ifd = TiffImagePlugin.ImageFileDirectory_v2()
+    ifd[33922] = (0.0, 0.0, 0.0, west, north, 0.0)
+    ifd.tagtype[33922] = 12
+    ifd[33550] = (px, px, 0.0)
+    ifd.tagtype[33550] = 12
+    img = Image.fromarray(arr.astype(np.float32), "F") if arr.ndim == 2 else Image.fromarray(arr.astype(np.uint8), "RGB")
+    img.save(path, tiffinfo=ifd)
+
+
+def to_kit_obj(mesh: Mesh) -> Mesh:
+    """EPSG (x, y, h) -> kit OBJ (x - off_e, h, y - off_n), faces reversed (mirror)."""
+    return Mesh([(x - OFF[0], z, y - OFF[1]) for x, y, z in mesh.vertices], [(a, c, b) for a, b, c in mesh.faces])
+
+
+@pytest.fixture
+def kit(tmp_path):
+    d = tmp_path / "kit" / "case01_test"
+    d.mkdir(parents=True)
+    world = [[x + X0, y + Y0] for x, y in L]
+    flat = {"parts": [{"name": "main", "footprint": None, "eave_height": 8.0,
+                       "roof": {"type": "flat", "rise": 0.0, "ridge_axis": None, "upslope_azimuth_deg": None}}]}
+    gt = build(flat, world, 0.0)
+    to_kit_obj(gt).write_obj(d / "gt_lod2.obj")
+    to_kit_obj(gt).write_obj(d / "gen_imageonly.obj")
+    (d / "meta.json").write_text(json.dumps({"case": "case01_test", "id": "1", "height_m": 8.0, "gt_height_m": 8.0,
+                                             "dsm_ground_m": 10.0, "gt_obj_origin_epsg6677": list(OFF)}))
+    (d / "footprint_lod2_regularized.geojson").write_text(json.dumps({"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {}, "geometry": {"type": "Polygon", "coordinates": [world + [world[0]]]}}]}))
+    # DSM window: L bbox + 5 m, 0.05 m pixels, row 0 = north; roof at ground + 7 m (DSM a bit low).
+    px, west, north = 0.05, X0 - 5, Y0 + 16 + 5
+    n_r, n_c = int(26 / px), int(30 / px)
+    cx = west + (np.arange(n_c) + 0.5) * px - X0
+    cy = north - (np.arange(n_r) + 0.5) * px - Y0
+    gx, gy = np.meshgrid(cx, cy)
+    inside = ((gx >= 0) & (gx <= 20) & (gy >= 0) & (gy <= 6)) | ((gx >= 0) & (gx <= 6) & (gy >= 0) & (gy <= 16))
+    geotiff(d / "dsm.tif", np.where(inside, 17.0, 10.0), west, north, px)
+    rgb = np.zeros((int(26 / 0.3), int(30 / 0.3), 3))
+    rgb[..., 1] = 120
+    geotiff(d / "image.tif", rgb, west, north, 0.3)
+    return d
+
+
+def test_taito_case_frames_and_heights(tmp_path, kit):
+    e = import_taito_case(kit, tmp_path / "q")
+    q = tmp_path / "q"
+    assert e["dsm_source"] == "measured" and e["height_m"] == 8.0
+    zs = [z for _, _, z in e["dsm_samples"]]
+    assert zs and abs(np.median(zs) - 7.0) < 0.01  # DSM - ground
+    # L in local frame (bbox centre (10, 8)): north-west arm covered, north-east empty.
+    for ref in (e["_gt_mesh"], e["attempts"][0]["mesh_path"]):
+        m = Mesh.read_obj(q / ref)
+        v = np.asarray(m.vertices)
+        assert sum(np.dot(v[a], np.cross(v[b], v[c])) for a, b, c in m.faces) > 0  # outward
+        assert m.top_z_at(-7.0, 6.0) is not None and m.top_z_at(7.0, 6.0) is None
+    assert all(not (x > -4 + 0.3 and y > -2 + 0.3) for x, y, _ in e["dsm_samples"])  # none in the empty NE
+    for key in ("height_map_image", "roof_image"):
+        assert (q / e["refs"][key]).read_bytes()[:4] == b"\x89PNG"
+
+
+def test_taito_height_image_is_north_up(tmp_path, kit):
+    e = import_taito_case(kit, tmp_path / "q")
+    img = np.asarray(Image.open(tmp_path / "q" / e["refs"]["height_map_image"]))
+    h, w = img.shape
+    assert img[h // 5, w // 5] > 100      # north-west arm
+    assert img[h // 5, 4 * w // 5] == 0   # north-east is empty
+    assert img[4 * h // 5, 4 * w // 5] > 100  # south-east arm

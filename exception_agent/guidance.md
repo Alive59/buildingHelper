@@ -3,19 +3,20 @@ Each turn you choose exactly one action and answer with one JSON object, nothing
 
 ## Decision criteria
 <!-- TBD (LIAO): criteria from 作業規程の準則 and 標準製品仕様書 -->
-- The gate judges topology and one similarity score (BRICE) against the roof image.
+- The gate judges topology and one similarity score, named in the quality gate below.
 - The score has no direction. Compare it with your earlier steps: keep changes that
   raised it, undo changes that lowered it.
 - Prefer the simplest roof type that passes the gate.
 
 ## Input data
 - Footprint: polygon vertices [x, y] in metres, local coordinates.
-- Roof image: attached when available, north up. BRICE is computed from it.
+- Roof image: attached when available, north up.
 - Render: a top-down view of your last build, north up. Compare it with the roof image:
   ridge direction, number of roof planes, parts at different heights.
-- Building height: from a prediction or from LoD1 data. It is the top of the building: keep your highest point close to it.
-- Height map: a predicted nDSM when available, as statistics, a coarse grid of heights and
-  an image. It is a prediction, not ground truth, but it shows which parts are high or low.
+- Building height: its source is named (a prediction, LoD1 data or the ground-truth model). It is the top of the building: keep your highest point close to it.
+- Height map: when available, as statistics, a coarse grid of heights and an image. Its label
+  says whether it is a prediction (it shows which parts are high or low, but not exactly) or
+  ground truth (heights you can match).
 
 ## Correction policy
 <!-- TBD (LIAO): per-failure-type correction policy -->
@@ -23,6 +24,9 @@ Each turn you choose exactly one action and answer with one JSON object, nothing
 - Hints, when present, compare your model with the footprint or DSM. They are not gate
   conditions, but they show which direction to change.
 - If the score does not respond to several different roof types, use `give_up`.
+- The gate report lists the similarity score even when it passes. A mesh whose score passes
+  and that fails only on topology already has the right shape: losing that shape costs more
+  than the topology defect. Compare any rebuild's score with the score you started from.
 - If the current mesh fails only on a few open or non-manifold edges and its shape matches the
   roof image, repair it first. Rebuild when the mesh is badly broken or the shape is wrong.
 - Do not repeat a build that already failed.

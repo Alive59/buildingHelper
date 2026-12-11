@@ -10,8 +10,9 @@ from .gate import pass_conditions
 GUIDANCE_PATH = Path(__file__).with_name("guidance.md")
 
 
-def system_prompt(thresholds: GateThresholds, guidance_path: Path = GUIDANCE_PATH) -> str:
-    gate = "\n".join(f"- {line}" for line in pass_conditions(thresholds))
+def system_prompt(thresholds: GateThresholds, guidance_path: Path = GUIDANCE_PATH,
+                  score_name: str = "brice") -> str:
+    gate = "\n".join(f"- {line}" for line in pass_conditions(thresholds, score_name))
     return (f"{guidance_path.read_text().strip()}\n\n"
             f"## Quality gate (fixed; you cannot change it)\n{gate}\n\n"
             f"## Output JSON schema\n{json.dumps(ACTION_SCHEMA, ensure_ascii=False)}")

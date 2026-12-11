@@ -49,11 +49,17 @@ def render_top_down(mesh: Mesh, path: Path, size: int = 384, margin: float = 0.0
         img[y0:y1, x0:x1][mask] = (40 + 130 * slope + 60 * height)[mask]
         win[mask] = z[mask]
 
-    rows = b"".join(b"\x00" + row.tobytes() for row in img.astype(np.uint8))
+    write_gray_png(img, path)
+
+
+def write_gray_png(img: np.ndarray, path: Path) -> None:
+    """8-bit grayscale PNG from a 2-D array of values in [0, 255]."""
+    h, w = img.shape
+    rows = b"".join(b"\x00" + row.tobytes() for row in np.clip(img, 0, 255).astype(np.uint8))
 
     def chunk(kind: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 0, 0, 0, 0))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 0, 0, 0, 0))
                      + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
