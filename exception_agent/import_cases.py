@@ -12,9 +12,14 @@ ndsm_pred is 128 x 128, north up, with the longer bounding-box side spanning
 122 px; its values in [-1, 1] are read as (v + 1) / 2 * height_m. Both were
 inferred from the 12 reference cases (mask IoU 0.96-0.99 against GT).
 
-GT is used only for the hidden scorer references the LLM never sees:
+By default GT is used only for the hidden scorer references the LLM never sees:
 `_stub_reference` (height samples, placeholder scorer) and `_gt_mesh` (the GT
 mesh in the local frame, BMQI). Pass --no-gt to leave both out.
+
+--dsm gt is the GT-DSM arm: the LLM's height inputs (height samples, height
+map image, building height) come from the GT roof surface instead of
+ndsm_pred, sampled on the same pixel grid, and are labelled as ground truth.
+The footprint and the roof image do not change.
 """
 import argparse
 import json
@@ -24,11 +29,34 @@ from pathlib import Path
 import numpy as np
 
 from .mesh import Mesh
+from .render import write_gray_png
 
 NDSM_SPAN_PX = 122.0
+DSM_SOURCES = ("pred", "gt")
 
 
-def import_case(case_dir: Path, queue_dir: Path, use_gt: bool = True, step_px: int = 3) -> dict:
+def top_heights(mesh: Mesh, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
+    """Highest surface z over each (x, y), NaN where the mesh does not cover it (vectorized top_z_at)."""
+    v = np.asarray(mesh.vertices, dtype=float)
+    best = np.full(xs.shape, -np.inf)
+    for a, b, c in mesh.faces:
+        (x1, y1, z1), (x2, y2, z2), (x3, y3, z3) = v[a], v[b], v[c]
+        det = (y2 - y3) * (x1 - x3) + (x3 - x2) * (y1 - y3)
+        if abs(det) < 1e-12:
+            continue
+        l1 = ((y2 - y3) * (xs - x3) + (x3 - x2) * (ys - y3)) / det
+        l2 = ((y3 - y1) * (xs - x3) + (x1 - x3) * (ys - y3)) / det
+        l3 = 1.0 - l1 - l2
+        z = l1 * z1 + l2 * z2 + l3 * z3
+        inside = (l1 >= -1e-9) & (l2 >= -1e-9) & (l3 >= -1e-9)
+        best = np.where(inside & (z > best), z, best)
+    return np.where(np.isfinite(best), best, np.nan)
+
+
+def import_case(case_dir: Path, queue_dir: Path, use_gt: bool = True, step_px: int = 3,
+                dsm: str = "pred") -> dict:
+    if dsm not in DSM_SOURCES:
+        raise ValueError(f"dsm must be one of {DSM_SOURCES}, got {dsm!r}")
     meta = json.loads((case_dir / "meta.json").read_text())
     name = meta.get("case", case_dir.name)
     rings = json.loads((case_dir / "footprint.geojson").read_text())[
@@ -52,8 +80,11 @@ def import_case(case_dir: Path, queue_dir: Path, use_gt: bool = True, step_px: i
                     list(mesh.faces))
 
     to_local(Mesh.read_obj(case_dir / "ship_gen.obj")).write_obj(files / "gen.obj")
+    local_gt = to_local(gt)
     refs = {}
     for key, src in (("roof_image", "crop_model.png"), ("height_map_image", "ndsm_pred.png")):
+        if key == "height_map_image" and dsm == "gt":
+            continue
         if (case_dir / src).is_file():
             shutil.copy(case_dir / src, files / src)
             refs[key] = f"files/{name}/{src}"
@@ -64,22 +95,37 @@ def import_case(case_dir: Path, queue_dir: Path, use_gt: bool = True, step_px: i
     cols, rows = np.meshgrid(idx, idx)
     xs, ys = (cols + 0.5 - 64) * res, -(rows + 0.5 - 64) * res
 
-    height = float(meta["height_m"])
-    ndsm = np.load(case_dir / "ndsm_pred.npy", allow_pickle=False)
-    inside = ndsm[rows, cols] > -0.99
-    pred = (ndsm[rows, cols] + 1) / 2 * height
+    if dsm == "gt":
+        # GT roof surface on the full 128 px grid (image) and on the sample grid (text);
+        # heights above the queue's ground_z = 0, the same frame the gate scores in.
+        full = np.arange(128)
+        gx, gy = np.meshgrid((full + 0.5 - 64) * res, -(full + 0.5 - 64) * res)
+        grid = top_heights(local_gt, gx, gy)
+        height = float(np.nanmax(grid)) if np.isfinite(grid).any() else float(meta["height_m"])
+        img = np.where(np.isnan(grid), 0.0, 40 + 215 * np.clip(np.nan_to_num(grid), 0, None) / max(height, 1e-6))
+        write_gray_png(img, files / "dsm_gt.png")
+        refs["height_map_image"] = f"files/{name}/dsm_gt.png"
+        vals = grid[rows, cols]
+        inside = ~np.isnan(vals)
+        height_source, dsm_label = "ground-truth model", "Ground-truth height map"
+    else:
+        height = float(meta["height_m"])
+        ndsm = np.load(case_dir / "ndsm_pred.npy", allow_pickle=False)
+        inside = ndsm[rows, cols] > -0.99
+        vals = (ndsm[rows, cols] + 1) / 2 * height
+        height_source, dsm_label = "prediction", "Predicted height map"
     entry = {
         "id": name, "source_id": meta.get("id"), "footprint": footprint, "ground_z": 0.0,
-        "height_m": height, "height_source": "prediction",
-        "dsm_label": "Predicted height map (not ground truth)",
+        "height_m": round(height, 2), "height_source": height_source,
+        "dsm_label": dsm_label + (" (not ground truth)" if dsm == "pred" else ""),
+        "height_map_label": dsm_label, "dsm_source": dsm,
         "dsm_samples": [[round(float(x), 2), round(float(y), 2), round(float(z), 2)]
-                        for x, y, z in zip(xs[inside], ys[inside], pred[inside])],
+                        for x, y, z in zip(xs[inside], ys[inside], vals[inside])],
         "refs": refs,
         "attempts": [{"route": "AR", "mesh_path": f"files/{name}/gen.obj"}],
         "notes": {"footprint_vertices": len(footprint), "footprint_holes_dropped": len(rings) - 1},
     }
     if use_gt:
-        local_gt = to_local(gt)
         tops = [(x, y, local_gt.top_z_at(float(x), float(y))) for x, y in zip(xs.ravel(), ys.ravel())]
         entry["_stub_reference"] = [[round(float(x), 2), round(float(y), 2), round(z, 2)]
                                     for x, y, z in tops if z is not None]
@@ -94,10 +140,12 @@ def main() -> None:
     p.add_argument("cases_dir", type=Path)
     p.add_argument("queue_dir", type=Path)
     p.add_argument("--no-gt", action="store_true", help="do not derive the hidden scorer reference from GT")
+    p.add_argument("--dsm", choices=DSM_SOURCES, default="pred",
+                   help="height inputs the LLM sees: pred (ndsm_pred) or gt (GT roof surface)")
     a = p.parse_args()
     cases = sorted(d for d in a.cases_dir.iterdir() if (d / "meta.json").is_file())
     for d in cases:
-        e = import_case(d, a.queue_dir, use_gt=not a.no_gt)
+        e = import_case(d, a.queue_dir, use_gt=not a.no_gt, dsm=a.dsm)
         print(f"{e['id']}: {len(e['footprint'])} footprint vertices, {len(e['dsm_samples'])} height samples")
     print(f"{len(cases)} cases -> {a.queue_dir}")
 

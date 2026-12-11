@@ -13,9 +13,10 @@ Each turn you choose exactly one action and answer with one JSON object, nothing
 - Roof image: attached when available, north up.
 - Render: a top-down view of your last build, north up. Compare it with the roof image:
   ridge direction, number of roof planes, parts at different heights.
-- Building height: from a prediction or from LoD1 data. It is the top of the building: keep your highest point close to it.
-- Height map: a predicted nDSM when available, as statistics, a coarse grid of heights and
-  an image. It is a prediction, not ground truth, but it shows which parts are high or low.
+- Building height: its source is named (a prediction, LoD1 data or the ground-truth model). It is the top of the building: keep your highest point close to it.
+- Height map: when available, as statistics, a coarse grid of heights and an image. Its label
+  says whether it is a prediction (it shows which parts are high or low, but not exactly) or
+  ground truth (heights you can match).
 
 ## Correction policy
 <!-- TBD (LIAO): per-failure-type correction policy -->

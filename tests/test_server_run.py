@@ -181,3 +181,18 @@ def test_analyzer_handles_endpoint_failure_and_partial_runs(tmp_path):
     assert c["outcome"] == "missing" and c["endpoint_error"] == 1 and c["invalid_output"] == 1
     analyze.write_outputs(result, tmp_path / "an")
     assert "unreadable log line" in (tmp_path / "an/cases/X.md").read_text()
+
+
+def test_import_with_gt_dsm(tmp_path):
+    from exception_agent.import_cases import import_case
+    make_case(tmp_path / "cases" / "case_A")
+    pred = import_case(tmp_path / "cases" / "case_A", tmp_path / "q_pred")
+    gt = import_case(tmp_path / "cases" / "case_A", tmp_path / "q_gt", dsm="gt")
+    assert pred["dsm_source"] == "pred" and gt["dsm_source"] == "gt"
+    assert gt["height_source"] == "ground-truth model" and abs(gt["height_m"] - 9.0) < 0.05
+    assert gt["refs"]["height_map_image"].endswith("dsm_gt.png")
+    assert (tmp_path / "q_gt" / gt["refs"]["height_map_image"]).read_bytes()[:4] == b"\x89PNG"
+    # GT samples are the GT roof: eave 6 m, ridge 9 m.
+    zs = [z for _, _, z in gt["dsm_samples"]]
+    assert zs and 6.0 - 1e-6 <= min(zs) and max(zs) <= 9.0 + 1e-6
+    assert gt["footprint"] == pred["footprint"]

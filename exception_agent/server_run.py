@@ -73,11 +73,11 @@ def prepare_out(out: Path, fresh: bool) -> Path | None:
     return None
 
 
-def import_queue(cases: list[Path], queue: Path, use_gt: bool = True) -> list[str]:
+def import_queue(cases: list[Path], queue: Path, use_gt: bool = True, dsm: str = "pred") -> list[str]:
     queue.mkdir(parents=True, exist_ok=True)
     ids = []
     for d in cases:
-        e = import_case(d, queue, use_gt=use_gt)
+        e = import_case(d, queue, use_gt=use_gt, dsm=dsm)
         ids.append(e["id"])
         print(f"  {e['id']}: {len(e['footprint'])} footprint vertices, "
               f"{len(e['dsm_samples'])} height samples", flush=True)
@@ -115,7 +115,7 @@ def run(a: argparse.Namespace) -> Path:
         print(f"      previous run moved to {moved}", flush=True)
 
     print(f"[2/4] importing {len(cases)} cases into {a.queue}", flush=True)
-    ids = import_queue(cases, a.queue, use_gt=not a.no_gt)
+    ids = import_queue(cases, a.queue, use_gt=not a.no_gt, dsm=a.dsm)
 
     if a.llm == "stub":
         llm = StubLLM(json.loads(a.stub_script.read_text()) if a.stub_script else {})
@@ -129,7 +129,7 @@ def run(a: argparse.Namespace) -> Path:
             "base_url": a.base_url if a.llm == "openai" else None,
             "json_mode": a.json_mode, "vision": not a.no_vision, "extra_body": a.extra_body,
             "max_tokens": a.max_tokens, "budget": {"steps": budget.max_steps, "minutes": budget.max_minutes},
-            "gt_reference": not a.no_gt, "scorer": a.scorer,
+            "gt_reference": not a.no_gt, "dsm": a.dsm, "scorer": a.scorer,
             "score": {"name": gate.score_name, "min": gate.score_min}, "git_commit": git_commit(),
             "python": platform.python_version(), "host": platform.node()}
 
@@ -172,6 +172,8 @@ def parser() -> argparse.ArgumentParser:
                    help="gate score: stub placeholder, bmqi (vs hidden GT mesh) or bmqi-noref")
     p.add_argument("--score-min", type=float, help="override the score threshold")
     p.add_argument("--no-gt", action="store_true", help="import without the GT-derived scorer reference")
+    p.add_argument("--dsm", choices=["pred", "gt"], default="pred",
+                   help="height inputs the LLM sees: pred (ndsm_pred, default) or gt (GT roof surface)")
     p.add_argument("--skip-preflight", action="store_true", help="do not check GET /models first")
     return p
 

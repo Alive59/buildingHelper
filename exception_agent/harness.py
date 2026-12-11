@@ -189,8 +189,9 @@ class Harness:
     def _ref_images(building: dict) -> list[tuple[str, str]]:
         """Input images for the vision LLM; relative refs resolve from the queue directory."""
         out = []
+        hm_label = building.get("height_map_label") or "Predicted height map"
         for key, label in (("roof_image", "Roof image (north up, cropped to the footprint):"),
-                           ("height_map_image", "Predicted height map (north up, lighter = higher):")):
+                           ("height_map_image", f"{hm_label} (north up, lighter = higher):")):
             ref = (building.get("refs") or {}).get(key)
             path = Path(building.get("_queue_dir", ".")) / ref if ref else None
             if path and path.is_file():

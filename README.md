@@ -62,6 +62,9 @@ with model, settings and git commit). Bring back that one zip.
   `bmqi_min = 0.8` in `config.py`, a guess (BMQI defines none); override with
   `--score-min`. `--scorer bmqi-noref` scores without the GT; `--scorer stub` is
   the old placeholder height score.
+- `--dsm gt` feeds the LLM the GT roof surface instead of `ndsm_pred` (height samples, height
+  map image and building height, labelled as ground truth); the footprint, roof image and gate
+  do not change. Use it with its own `--out` and `--queue` to compare with the default `--dsm pred`.
 - An existing `runs/qwen12` is never overwritten: `--fresh` moves it to
   `runs/qwen12.prev-<time>` first.
 
