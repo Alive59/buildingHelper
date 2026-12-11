@@ -81,7 +81,7 @@ def import_case(case_dir: Path, queue_dir: Path, use_gt: bool = True, step_px: i
 
     def to_local(mesh: Mesh) -> Mesh:
         return Mesh([(x + off_x - centre[0], z + off_z - centre[1], y) for x, y, z in mesh.vertices],
-                    list(mesh.faces))
+                    [(a, c, b) for a, b, c in mesh.faces])  # (x, z, y) is a mirror: keep winding outward
 
     to_local(Mesh.read_obj(case_dir / "ship_gen.obj")).write_obj(files / "gen.obj")
     local_gt = to_local(gt)

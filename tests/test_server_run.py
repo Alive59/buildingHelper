@@ -24,7 +24,9 @@ def gable(eave=6.0, rise=3.0):
 
 def to_obj_frame(mesh: Mesh) -> Mesh:
     """World (x east, y north, z up) -> case OBJ frame (y up, z = +north, tile offset)."""
-    return Mesh([(x - ORIGIN[0] + 5.0, z, (y - ORIGIN[1]) + 7.0) for x, y, z in mesh.vertices], list(mesh.faces))
+    # A mirror (y <-> z swap); faces reversed so the OBJ winds outward in its own frame, as the cases do.
+    return Mesh([(x - ORIGIN[0] + 5.0, z, (y - ORIGIN[1]) + 7.0) for x, y, z in mesh.vertices],
+                [(a, c, b) for a, b, c in mesh.faces])
 
 
 def make_case(case_dir: Path, name: str = "case_A") -> None:
@@ -232,3 +234,16 @@ def test_import_keeps_north_up_on_an_asymmetric_footprint(tmp_path):
         assert local_gt.top_z_at(-7.0, 6.0) is not None      # north-west arm
         assert local_gt.top_z_at(7.0, 6.0) is None           # north-east is empty
         assert [-10.0, -8.0] in fp and [10.0, -8.0] in fp
+
+
+def _signed_volume(mesh: Mesh) -> float:
+    v = np.asarray(mesh.vertices)
+    return float(sum(np.dot(v[a], np.cross(v[b], v[c])) for a, b, c in mesh.faces) / 6)
+
+
+def test_import_keeps_meshes_outward(tmp_path):
+    from exception_agent.import_cases import import_case
+    make_case(tmp_path / "cases" / "case_A")
+    e = import_case(tmp_path / "cases" / "case_A", tmp_path / "q")
+    for ref in (e["_gt_mesh"], e["attempts"][0]["mesh_path"]):
+        assert _signed_volume(Mesh.read_obj(tmp_path / "q" / ref)) > 0, ref
