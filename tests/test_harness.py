@@ -218,3 +218,20 @@ def test_repair_rejections(tmp_path):
     h = Harness(StubLLM({"X": [fix, json.loads(action()), fix]}), StandInGate(), tmp_path, Budget(max_steps=3))
     summary = h.run_building(b)["summary"]
     assert "no mesh to repair" in summary and "repair found nothing to fix" in summary
+
+
+def test_passing_pipeline_mesh_is_accepted_without_the_llm(tmp_path):
+    truth = build({"parts": [part("gable")]}, RECT, 0.0)
+    (tmp_path / "q").mkdir()
+    truth.write_obj(tmp_path / "q/gen.obj")
+    b = {"id": "X", "footprint": RECT, "ground_z": 0.0, "attempts": [{"route": "AR", "mesh_path": "gen.obj"}],
+         "_stub_reference": [[x + 0.5, y + 0.5, truth.top_z_at(x + 0.5, y + 0.5)] for x in range(12) for y in range(8)]}
+    (tmp_path / "q/X.json").write_text(json.dumps(b))
+
+    class NoCall:
+        def complete(self, *a, **k):
+            raise AssertionError("the LLM must not be called")
+    out = Harness(NoCall(), StandInGate(), tmp_path / "out").run_queue(tmp_path / "q")
+    assert out["outcomes"] == {"accepted": 1}
+    res = json.loads((tmp_path / "out/X/outcome.json").read_text())
+    assert res["provenance"] == "pipeline" and res["steps"] == 0

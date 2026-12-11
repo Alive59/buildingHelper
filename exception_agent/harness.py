@@ -51,10 +51,11 @@ class Harness:
         bdir = self.out_dir / bid
         bdir.mkdir(parents=True, exist_ok=True)
         start = time.monotonic()
-        prior, failure_types, current = self._prior_attempts(building)
+        prior, failure_types, current, prior_passed = self._prior_attempts(building)
 
         def finish(outcome: str, steps: int, **extra) -> dict:
-            result = {"building_id": bid, "outcome": outcome, "provenance": "agent",
+            provenance = extra.pop("provenance_override", "agent")
+            result = {"building_id": bid, "outcome": outcome, "provenance": provenance,
                       "steps": steps, "seconds": round(time.monotonic() - start, 2),
                       "prior_failure_types": failure_types, **extra}
             if outcome == "accepted":
@@ -68,6 +69,10 @@ class Harness:
         problem = self._input_problem(building)
         if problem:
             return finish("unrecoverable", 0, summary=problem)
+        if prior_passed:
+            # The pipeline's own mesh already passes the gate: nothing for the agent to do.
+            return finish("accepted", 0, provenance_override="pipeline",
+                          mesh_path=prior_passed, summary="pipeline mesh passes the gate; agent not called")
 
         digest: list[str] = []
         last_spec = None
@@ -198,24 +203,27 @@ class Harness:
                 out.append((label, str(path)))
         return out
 
-    def _prior_attempts(self, building: dict) -> tuple[list[str], list[str], Mesh | None]:
+    def _prior_attempts(self, building: dict) -> tuple[list[str], list[str], Mesh | None, str | None]:
         """LLM-readable lines for the pipeline's earlier attempts, their failed checks,
-        and the mesh of the latest attempt that has one (the starting point for repair)."""
-        lines, types, last_mesh = [], Counter(), None
+        and the mesh of the latest attempt that has one (the starting point for repair), and that
+        mesh's path if it passes the gate as it is."""
+        lines, types, last_mesh, passed = [], Counter(), None, None
         for att in building.get("attempts") or []:
             reasons = att.get("reasons")
             mesh_path = Path(building.get("_queue_dir", ".")) / att["mesh_path"] if att.get("mesh_path") else None
             mesh = Mesh.read_obj(mesh_path) if mesh_path and mesh_path.exists() else None
             if mesh and mesh.faces:
-                last_mesh = mesh
+                last_mesh, passed = mesh, None
             if reasons is None and mesh:
                 report = self.gate.evaluate(mesh, building)
                 reasons = report_lines(report) + [_hint_text(hints(mesh, building)).strip(" |")]
                 types.update(c.name for c in report.failed)
+                if report.passed:
+                    passed = str(mesh_path)
             types.update(att.get("failed_checks") or [])
             lines.append(f"- {att.get('route', '?')}: " + ("; ".join(r for r in reasons if r) if reasons
                          else att.get("note") or "failed, no gate report"))
-        return lines, sorted(types), last_mesh
+        return lines, sorted(types), last_mesh, passed
 
     def _history(self, digest: list[str]) -> str:
         """Running digest, newest kept; oldest dropped to stay within the context budget."""
