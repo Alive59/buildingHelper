@@ -463,7 +463,7 @@ def test_clean_removes_degenerate_and_duplicate_faces():
     mesh.faces += [(0, 0, 1), mesh.faces[3], (4, 5, 4)]
     out = fix(mesh, "clean")
     assert out.mesh.faces == solid().faces and edge_defects(out.mesh) == (0, 0)
-    assert out.notes == ["removed 2 degenerate and 1 duplicate faces; 12 left"]
+    assert out.notes[0].startswith("took out 2 faces with no area") and "1 duplicate faces; 15 faces before, 12 now" in out.notes[0]
     with pytest.raises(FixError, match="nothing to do"):
         fix(solid(), "clean")
 

@@ -45,6 +45,7 @@ class Region:
     labels: dict = field(default_factory=dict)       # text -> (x, y, z) anchor for the pictures
     bbox: tuple | None = None                        # (xmin, ymin, xmax, ymax)
     similar: list[str] = field(default_factory=list)  # same kind elsewhere: allowed in params.also
+    shape: object = None                             # position regions: the area as a polygon (not logged)
 
     def to_dict(self) -> dict:
         return {"key": self.key, "regime": self.regime, "kind": self.kind, "severity": round(self.severity, 4),
@@ -279,7 +280,8 @@ def localize_position(model: SurfaceModel, building: dict, th: GateThresholds, f
                        "nearest first:"] + pairs if pairs else
                       ["No wall here runs along a footprint edge of this area: snap_wall has no pair to take."])
             targets = list(wall_ids)
-            actions = ["snap_wall"] if pairs else []
+            actions = ["clip_to_footprint" if kind == "outside_footprint" else "extend_to_footprint"]
+            actions += ["snap_wall"] if pairs else []
             if faces:
                 comps = sorted({c2.id for c2 in model.components.values() if c2.id != "C1" and set(c2.faces) <= set(faces)})
                 lines.append(f"Faces whose centre lies in this area: {faces[:40]}")
@@ -290,7 +292,8 @@ def localize_position(model: SurfaceModel, building: dict, th: GateThresholds, f
                 key=_key(kind, (c.x, c.y, 0.0)), regime="position", kind=kind, severity=part.area * (1.0 + far),
                 title=f"{part.area:.1f} m2 {'of the footprint not covered by the mesh' if kind == 'uncovered_footprint' else 'of the mesh outside the footprint'}",
                 lines=lines, targets=targets, actions=actions, faces=faces,
-                labels={**_surface_labels(model, wall_ids[:4]), "AREA": (c.x, c.y, z)}, bbox=(x0, y0, x1, y1)))
+                labels={**_surface_labels(model, wall_ids[:4]), "AREA": (c.x, c.y, z)}, bbox=(x0, y0, x1, y1),
+                shape=part))
     return sorted(out, key=lambda r: -r.severity)
 
 

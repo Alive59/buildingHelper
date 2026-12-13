@@ -155,7 +155,7 @@ def test_geometry_localizer_ranks_the_roof_surface_that_is_off():
 def test_position_localizer_reports_the_uncovered_footprint_with_its_edges_and_walls():
     narrow = Mesh([(x * 0.7, y, z) for x, y, z in GABLE.vertices], GABLE.faces)
     (r,) = localize("position", build_model(narrow, 0.0), building())
-    assert r.kind == "uncovered_footprint" and r.actions == ["snap_wall"]
+    assert r.kind == "uncovered_footprint" and r.actions == ["extend_to_footprint", "snap_wall"]
     assert "footprint edge 1" in "\n".join(r.lines) and any(t.startswith("W") for t in r.targets)
 
 
@@ -367,7 +367,8 @@ def test_an_edit_is_kept_only_when_it_gains_something():
     assert _no_gain(_report(), _report(q_fitP=0.7), whole, whole) is None
     assert _no_gain(_report(), _report(), open_, whole) is None                  # a hole went away
     assert "index dropped" in _no_gain(_report(), _report(q_fitP=0.5), whole, whole)
-    assert "q_semantic fell below" in _no_gain(_report(), _report(q_fitP=0.7, q_semantic=0.7), whole, whole)
+    assert "q_semantic fell below" in _no_gain(_report(), _report(q_fitH=0.95, q_semantic=0.7), whole, whole)
+    assert _no_gain(_report(), _report(q_fitP=0.75, q_faces=0.95), whole, whole) is None   # a clear gain outweighs it
 
 
 def test_position_region_lists_the_wall_and_edge_pairs_snap_wall_takes():
@@ -375,7 +376,7 @@ def test_position_region_lists_the_wall_and_edge_pairs_snap_wall_takes():
     (r,) = localize("position", build_model(narrow, 0.0), building())
     text = "\n".join(r.lines)
     pairs = [l for l in r.lines if "-> footprint edge" in l]
-    assert "snap_wall takes only these pairs here" in text and pairs and r.actions == ["snap_wall"]
+    assert "snap_wall takes only these pairs here" in text and pairs and "snap_wall" in r.actions
     assert all("footprint edge 1" in l for l in pairs if "0 deg apart" in l and "2.00 m" in l)
     assert any("footprint edge 1: 0 deg apart, the wall would move 2.00 m" in l for l in pairs)
 
@@ -389,3 +390,41 @@ def test_remove_faces_can_patch_the_gap_it_leaves():
     assert build_model(removed.mesh, 0.0).holes
     mesh, notes = RepairHarness._patch_gap(model, removed.mesh, action, building(), [])
     assert not build_model(mesh, 0.0).holes and "patched 1 loop" in notes[-1]
+
+
+# --- footprint actions -----------------------------------------------------------------------
+
+def test_clip_and_extend_bring_a_shifted_mesh_back_to_its_footprint(tmp_path):
+    from exception_agent.footprint_fix import clip_to_footprint, extend_to_footprint
+    shifted = Mesh([(x + 2, y, z) for x, y, z in GABLE.vertices], GABLE.faces)
+    b = building()
+    model = build_model(shifted, 0.0)
+    outside = next(r for r in localize("position", model, b) if r.kind == "outside_footprint")
+    assert outside.actions[0] == "clip_to_footprint" and outside.shape.area == pytest.approx(12.0, abs=0.1)
+    clipped, notes = clip_to_footprint(model, b, outside.shape)
+    assert fit_position(clipped, b)[1]["outside_m2"] == pytest.approx(0.0, abs=0.01) and "pulled onto" in notes[0]
+    model = build_model(clipped, 0.0)
+    assert not model.holes and not model.degenerate_faces          # still one closed solid
+    missing = next(r for r in localize("position", model, b) if r.kind == "uncovered_footprint")
+    extended, _ = extend_to_footprint(model, b, missing.shape)
+    q, data = fit_position(extended, b)
+    assert q > 0.99 and data["uncovered_m2"] == pytest.approx(0.0, abs=0.01)
+    model = build_model(extended, 0.0)
+    assert not model.holes and not model.degenerate_faces and IntrinsicScorer()(extended, b).passed
+    script = {"a": [act("extend_to_footprint"), act("clip_to_footprint")]}     # the uncovered area comes first
+    (outcome, steps), = run(tmp_path, {"a": shifted}, script).values()
+    assert [s["result"] for s in steps] == ["kept", "kept"] and outcome["outcome"] == "accepted"
+
+
+def test_collapse_degenerate_restitches_the_neighbours():
+    from exception_agent.local_fix import collapse_degenerate
+    V = np.array([[0, 0, 0], [2, 0, 0], [1, 0, 0], [1, 1, 0], [1, -1, 0]], dtype=float)
+    # the flat face (0, 2, 1) sits on the edge (0, 1) of the face below; above, the edge is already split
+    F = [(0, 2, 3), (2, 1, 3), (0, 1, 2), (0, 4, 1)]
+    faces, gone = collapse_degenerate(V, F)
+    assert gone == 1 and len(faces) == 4
+    edges = {}
+    for f in faces:
+        for i in range(3):
+            edges[frozenset((f[i], f[(i + 1) % 3]))] = edges.get(frozenset((f[i], f[(i + 1) % 3])), 0) + 1
+    assert edges[frozenset((0, 2))] == 2 and edges[frozenset((2, 1))] == 2 and frozenset((0, 1)) not in edges

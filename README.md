@@ -118,7 +118,10 @@ for a queue). Per building:
 5. The LLM answers one local fix on that region (`close_hole`, `refit_plane`, `set_plane`,
    `set_edge_height`, `snap_wall`, `straighten_wall`, `merge_surfaces`, `remove_part`, `remove_faces`
    (with `by: "patch"` the gap it leaves is closed in the same step),
-   `flip_faces`, `clean`), or `dismiss` (not a defect), or `give_up`. The harness never edits by itself.
+   `flip_faces`, `clean` (faces with no area are taken out and their neighbours re-stitched),
+   `clip_to_footprint` (the part of the mesh that overhangs the footprint is pulled back to the
+   footprint outline), `extend_to_footprint` (the mesh outline is pushed out over a part of the
+   footprint it does not cover)), or `dismiss` (not a defect), or `give_up`. The harness never edits by itself.
 6. The edit is re-scored and kept only if it gains something: the index did not drop, no sub-score
    that passed now fails, and a sub-score rose or a counted defect (open edge, over-shared edge,
    degenerate or inverted face) went away. Otherwise it is rolled back. A region is set aside after
@@ -171,6 +174,7 @@ final gate; per step: regime, region, action, result and the sub-scores that mov
 | `localize.py` | per regime: concrete defect regions, worst first |
 | `repair_actions.py` | schema and region check of the repair loop's actions |
 | `local_fix.py` | the local fix actions (plane edit → vertex re-solve) |
+| `footprint_fix.py` | the two position actions: clip to footprint, extend to footprint |
 | `region_render.py` | pictures of the mesh with the region marked |
 | `calibrate.py` | GT-free sub-scores of pipeline and GT meshes, no LLM |
 

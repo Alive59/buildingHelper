@@ -13,8 +13,9 @@ from .builder import GEOMETRY_SCHEMA
 from .local_fix import LOCAL_ACTIONS
 from .localize import Region
 
+FOOTPRINT_ACTIONS = ("clip_to_footprint", "extend_to_footprint")     # footprint_fix.py: act on the region's area
 OTHER_ACTIONS = ("dismiss", "rebuild_full", "give_up")
-REPAIR_ACTIONS = LOCAL_ACTIONS + OTHER_ACTIONS
+REPAIR_ACTIONS = LOCAL_ACTIONS + FOOTPRINT_ACTIONS + OTHER_ACTIONS
 
 _NUM = {"type": ["number", "null"]}
 PARAMS_SCHEMA = {
@@ -62,6 +63,12 @@ ACTION_HELP = {
                   "null keeps the current value."),
     "set_edge_height": ("`target`: an edge id (ridge, hip, valley, eave or step_base). `params.z_m`: its new height above "
                         "ground. The edge becomes level and the roof surfaces on it are re-fitted through it."),
+    "clip_to_footprint": ("No target. Every vertex of the mesh in this area moves to the nearest point of the footprint "
+                          "outline; roof vertices slide on their roof plane, so the roof keeps its slope and ends at "
+                          "the outline. For an overhang, a wall that stands too far out, a mesh that is shifted."),
+    "extend_to_footprint": ("No target. The vertices of the mesh outline along this area move out to the footprint "
+                            "outline, at the height they have. For a wall that stands too far in. It cannot add a "
+                            "missing wing of the building."),
     "snap_wall": "`target`: a wall. `params.footprint_edge`: index k of the footprint edge whose line the wall moves to.",
     "straighten_wall": "`target`: a wall. Its plane becomes vertical through its centre.",
     "merge_surfaces": "`params.surfaces`: two or more neighbouring surfaces of one kind; they become one plane.",
@@ -99,7 +106,7 @@ def parse_repair_action(raw: str) -> dict:
         raise RejectedOutput(f"{kind} requires a non-empty diagnosis")
     if kind == "rebuild_full" and action["geometry"] is None:
         raise RejectedOutput("rebuild_full requires geometry")
-    if kind in LOCAL_ACTIONS:
+    if kind in LOCAL_ACTIONS + FOOTPRINT_ACTIONS:
         action["params"] = {**_EMPTY_PARAMS, **(action["params"] or {})}
         if kind in _TARGET_ACTIONS and not action["target"]:
             raise RejectedOutput(f"{kind} requires target")

@@ -33,7 +33,8 @@ from .localize import Region, localize
 from .mesh import Mesh
 from .prompt import dsm_summary
 from .region_render import region_images
-from .repair_actions import ACTION_HELP, REPAIR_SCHEMA, brief, check_in_region, parse_repair_action
+from .footprint_fix import clip_to_footprint, extend_to_footprint
+from .repair_actions import ACTION_HELP, FOOTPRINT_ACTIONS, REPAIR_SCHEMA, brief, check_in_region, parse_repair_action
 from .surfaces import SurfaceModel, build_model, weld
 
 GUIDANCE_PATH = Path(__file__).with_name("guidance_repair.md")
@@ -175,7 +176,7 @@ class RepairHarness(Harness):
                     if region is None:
                         raise RejectedOutput("no region is open; the actions now are rebuild_full and give_up")
                     check_in_region(action, region)
-                    candidate, notes = self._apply(model, action, building)
+                    candidate, notes = self._apply(model, action, building, region)
             except (RejectedOutput, BuildError, FixError) as e:
                 log["error"], log["result"] = str(e), "rejected"
                 counts["rejected"] += 1
@@ -261,10 +262,15 @@ class RepairHarness(Harness):
                 return regime, found[0], len(found)
         return None, None, 0
 
-    def _apply(self, model: SurfaceModel, action: dict, building: dict) -> tuple[Mesh, list[str]]:
+    def _apply(self, model: SurfaceModel, action: dict, building: dict, region: Region | None = None) -> tuple[Mesh, list[str]]:
         """Carry out the local fix; with params.also, the same close_hole on the other holes
         named, found again by position after each edit (ids change when the mesh does)."""
         try:
+            if action["action"] in FOOTPRINT_ACTIONS:
+                if region is None or region.shape is None:
+                    raise FixError(f"{action['action']} works on the area of a position region; this region has none")
+                edit = clip_to_footprint if action["action"] == "clip_to_footprint" else extend_to_footprint
+                return edit(model, building, region.shape)
             result = apply_local_fix(model, action, building)
         except FixError:
             raise
@@ -414,6 +420,8 @@ def _no_gain(before: IntrinsicReport, after: IntrinsicReport, model: SurfaceMode
     mesh does not drift on moves no score can see."""
     if after.index < before.index - DROP:
         return "the index dropped"
+    if after.index >= before.index + GAIN:
+        return None                     # a clear gain, even where a passing sub-score (the face count) now fails
     lost = [k for k, v in after.subscores.items()
             if v < after.mark(k) and before.subscores.get(k, 0.0) >= before.mark(k)]
     if lost:

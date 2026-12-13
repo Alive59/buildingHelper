@@ -655,19 +655,62 @@ def _flip_faces(e: _Edit, target, p: dict, building: dict) -> None:
     e.notes.append(f"{target}: reversed the winding of {what}")
 
 
+def collapse_degenerate(V: np.ndarray, F: list[tuple], weld_m: float = 1e-4) -> tuple[list[tuple], int]:
+    """Take out faces with no area without opening the surface: (faces, how many went).
+    A face whose corners coincide is dropped (its edge has collapsed). A face whose three
+    corners lie on one line has a middle corner m on its long edge (u, w): every other face on
+    (u, w) is split at m, then the flat face goes. Vertices are not moved or renumbered."""
+    key = {}
+    canon = np.arange(len(V))
+    for i, p in enumerate(np.round(np.asarray(V, dtype=float) / weld_m).astype(np.int64)):
+        canon[i] = key.setdefault(tuple(p), i)
+    faces = [tuple(int(canon[v]) for v in f) for f in F]
+    removed = 0
+    for _ in range(10 * max(len(faces), 1)):
+        kept = [f for f in faces if len(set(f)) == 3]
+        removed += len(faces) - len(kept)
+        faces = kept
+        flat = None
+        for i, (a, b, c) in enumerate(faces):
+            pa, pb, pc = V[a], V[b], V[c]
+            longest = max(np.linalg.norm(pb - pa), np.linalg.norm(pc - pb), np.linalg.norm(pa - pc))
+            if np.linalg.norm(np.cross(pb - pa, pc - pa)) <= 1e-9 * max(longest, 1e-9) ** 2 + 1e-12:
+                flat = i
+                break
+        if flat is None:
+            break
+        a, b, c = faces[flat]
+        u, w, m = max(((a, b, c), (b, c, a), (c, a, b)), key=lambda t: float(np.linalg.norm(V[t[1]] - V[t[0]])))
+        out = []
+        for j, g in enumerate(faces):
+            if j == flat:
+                continue
+            if u in g and w in g and m not in g:
+                out.append(tuple(m if v == w else v for v in g))
+                out.append(tuple(m if v == u else v for v in g))
+            else:
+                out.append(g)
+        faces = out
+        removed += 1
+    return faces, removed
+
+
 def _clean(e: _Edit, target, p: dict, building: dict) -> None:
-    degenerate = set(e.model.degenerate_faces)
-    seen, duplicate = set(), set()
-    for i, f in enumerate(e.F):
-        if i in degenerate:
-            continue
+    before = len(e.F)
+    faces, degenerate = collapse_degenerate(e.V, e.F)
+    seen, kept, duplicate = set(), [], 0
+    for f in faces:
         if frozenset(f) in seen:                           # same vertex set as an earlier face
-            duplicate.add(i)
+            duplicate += 1
+            continue
         seen.add(frozenset(f))
+        kept.append(f)
     if not degenerate and not duplicate:
         raise FixError("nothing to do: the mesh has no degenerate and no duplicate faces")
-    e.drop(degenerate | duplicate)
-    e.notes.append(f"removed {len(degenerate)} degenerate and {len(duplicate)} duplicate faces; {len(e.F)} left")
+    e.touched |= {sid for sid in e.model.surfaces}
+    e.F = kept
+    e.notes.append(f"took out {degenerate} faces with no area (their neighbours re-stitched, so no edge opens) and "
+                   f"{duplicate} duplicate faces; {before} faces before, {len(e.F)} now")
 
 
 _HANDLERS = {"close_hole": _close_hole, "refit_plane": _refit_plane, "set_plane": _set_plane,
