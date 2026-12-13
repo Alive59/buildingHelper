@@ -51,8 +51,6 @@ class FitParams:
     min_flat_error_m: float = 0.25 # floor of the flat box's error: DSM noise on a roof that is flat
     min_part_m2: float = 0.05      # outline parts below this area are rounding, not defects
     boundary_step_m: float = 0.25  # spacing of the points the boundary distance is measured at
-    slope_tolerance: float = 0.04  # rise over run that still counts as level, for the mesh and for the DSM (2.3 deg)
-    slope_radius_m: float = 3.0    # the DSM slope at a sample is fitted to the samples within this distance
     dsm_offset: str = "fit"        # "fit": remove one vertical offset per building first; "none": use the DSM as given
     min_offset_samples: int = 20   # fewer covered samples than this (or than a tenth of all): no offset is fitted
 
@@ -178,101 +176,6 @@ def fit_height(mesh: Mesh, building: dict, params: FitParams = FitParams()) -> t
                 excess_rms_m=round(float(np.sqrt((excess ** 2).mean())), 3), excess_mean_m=round(float(excess.mean()), 3),
                 flat_box_m=round(flat, 3), share_of_flat_box=round(share, 3))
     return score_from_defect(share / (9.0 * params.flat_share_pass)), data
-
-
-# --- roof slope ---------------------------------------------------------------------------------
-
-_SLOPES: dict = {}
-MIN_SLOPE_NEIGHBOURS = 8
-MAX_SLOPE_NEIGHBOURS = 120
-
-
-def dsm_local_slopes(building: dict, params: FitParams = FitParams()) -> np.ndarray | None:
-    """Slope of the DSM at each sample, (n, 2) as dz/dx, dz/dy: a plane fitted to the samples
-    within `slope_radius_m` by least absolute deviations, so a step or roof equipment inside the
-    window does not tilt it. NaN where a sample has too few neighbours. Depends on the DSM only
-    and is kept per building."""
-    samples = np.asarray(building.get("dsm_samples") or [], dtype=float).reshape(-1, 3)
-    n = len(samples)
-    if n < MIN_SLOPE_NEIGHBOURS:
-        return None
-    key = (n, hash(samples.tobytes()), params.slope_radius_m)
-    if key in _SLOPES:
-        return _SLOPES[key]
-    xy, z = samples[:, :2], samples[:, 2]
-    out = np.full((n, 2), np.nan)
-    for lo in range(0, n, 512):
-        d2 = ((xy[lo:lo + 512, None, :] - xy[None, :, :]) ** 2).sum(axis=2)
-        for k, row in enumerate(d2):
-            near = np.flatnonzero(row <= params.slope_radius_m ** 2)
-            if len(near) > MAX_SLOPE_NEIGHBOURS:
-                near = near[np.argsort(row[near])[:MAX_SLOPE_NEIGHBOURS]]
-            if len(near) < MIN_SLOPE_NEIGHBOURS:
-                continue
-            A = np.c_[xy[near] - xy[lo + k], np.ones(len(near))]
-            if np.linalg.matrix_rank(A[:, :2] - A[:, :2].mean(axis=0)) < 2:
-                continue                                   # the neighbours stand on one line
-            zz = z[near]
-            coef = np.array([0.0, 0.0, float(np.median(zz))])      # start level: the fit leaves it only for a real slope
-            for _ in range(10):
-                w = 1.0 / np.sqrt(np.maximum(np.abs(zz - A @ coef), 0.02))
-                coef, *_ = np.linalg.lstsq(A * w[:, None], zz * w, rcond=None)
-            out[lo + k] = coef[:2]
-    if len(_SLOPES) > 64:
-        _SLOPES.clear()
-    _SLOPES[key] = out
-    return out
-
-
-def pitchedness(slope: float, tolerance: float) -> float:
-    """Share of a slope (rise over run) that lies above the tolerance: 0 for a level surface, toward 1 for a steep one."""
-    return max(slope - tolerance, 0.0) / slope if slope > 0 else 0.0
-
-
-def roof_slopes(mesh: Mesh, building: dict, params: FitParams = FitParams()) -> list[dict] | None:
-    """Per roof plane of the mesh: its own slope and the middle slope of the DSM under it.
-    None when the building has no DSM samples."""
-    res = dsm_residuals(mesh, building)
-    local = dsm_local_slopes(building, params)
-    if res is None or local is None:
-        return None
-    V, F = np.asarray(mesh.vertices, dtype=float), np.asarray(mesh.faces, dtype=np.int64).reshape(-1, 3)
-    pick = res["covered"] & np.isfinite(local[:, 0])
-    rows = {}
-    for i in np.flatnonzero(pick):
-        f = int(res["face"][i])
-        a, b, c = V[F[f]]
-        nrm = np.cross(b - a, c - a)
-        nrm = nrm / max(float(np.linalg.norm(nrm)), 1e-12)
-        key = (round(float(nrm[0]), 2), round(float(nrm[1]), 2), round(float(nrm @ a), 1))
-        row = rows.setdefault(key, {"faces": set(), "samples": [], "slope": float(math.hypot(nrm[0], nrm[1]) / max(abs(nrm[2]), 1e-9))})
-        row["faces"].add(f)
-        row["samples"].append(i)
-    out = []
-    for row in rows.values():
-        idx = np.asarray(row["samples"])
-        dsm = float(np.median(np.hypot(local[idx, 0], local[idx, 1])))
-        out.append({"faces": sorted(row["faces"]), "n": len(idx), "slope": row["slope"], "dsm_slope": dsm,
-                    "defect": abs(pitchedness(row["slope"], params.slope_tolerance) - pitchedness(dsm, params.slope_tolerance))})
-    return sorted(out, key=lambda r: -r["n"] * r["defect"])
-
-
-def fit_slope(mesh: Mesh, building: dict, params: FitParams = FitParams()) -> tuple[float | None, dict]:
-    """Roof slope against the DSM: per roof plane, how pitched the mesh is against how pitched the
-    DSM under it is (level or sloping, not the height), weighted by the samples the plane carries."""
-    rows = roof_slopes(mesh, building, params)
-    if rows is None:
-        return None, {"reason": "no DSM samples"}
-    total = sum(r["n"] for r in rows)
-    if not total:
-        return None, {"reason": "no roof face above any DSM sample"}
-    d = sum(r["n"] * r["defect"] for r in rows) / total
-    deg = lambda s: round(math.degrees(math.atan(s)), 1)
-    off = [r for r in rows if r["defect"] > 0.2]
-    return score_from_defect(d), {
-        "samples": total, "defect": round(d, 4), "tolerance_deg": deg(params.slope_tolerance),
-        "share_off": round(sum(r["n"] for r in off) / total, 3),
-        "worst": [{"samples": r["n"], "mesh_deg": deg(r["slope"]), "dsm_deg": deg(r["dsm_slope"])} for r in off[:5]]}
 
 
 # --- plan position --------------------------------------------------------------------------

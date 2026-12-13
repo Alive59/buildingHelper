@@ -27,8 +27,8 @@ from .intrinsic import IntrinsicScorer
 from .mesh import Mesh
 from .repair_loop import RepairHarness
 
-COLS = ["case", "mesh", "faces", "index", "q_topo", "q_topoR", "q_fitP", "q_fitH", "q_fitS", "q_semantic", "q_reg",
-        "first_regime", "slope_share_off", "slope_worst", "dsm_mean_m", "dsm_rmse_m", "uncovered_m2", "outside_m2", "gate_bmqi", "gate"]
+COLS = ["case", "mesh", "faces", "index", "q_topo", "q_topoR", "q_fitP", "q_fitH", "q_semantic", "q_reg",
+        "first_regime", "dsm_mean_m", "dsm_rmse_m", "uncovered_m2", "outside_m2", "gate_bmqi", "gate"]
 
 
 TOLERANCES = (0.0, 0.5, 1.0)
@@ -100,12 +100,8 @@ def rows_for(queue: Path, scorer: IntrinsicScorer, gate) -> list[dict]:
             r = scorer(mesh, b_fit)
             h, p = r.data.get("q_fitH") or {}, r.data.get("q_fitP") or {}
             row = {"case": b["id"], "mesh": label, "faces": r.faces, "index": round(r.index, 3),
-                   **{k: r.subscores.get(k) for k in COLS[4:11]},
-                   "first_regime": (r.regime_order() or ["-"])[0],
-                   "slope_share_off": (r.data.get("q_fitS") or {}).get("share_off"),
-                   "slope_worst": "; ".join(f"{w['samples']}: mesh {w['mesh_deg']} / DSM {w['dsm_deg']} deg"
-                                            for w in ((r.data.get("q_fitS") or {}).get("worst") or [])[:3]),
-                   "dsm_mean_m": h.get("mean_m"),
+                   **{k: r.subscores.get(k) for k in COLS[4:10]},
+                   "first_regime": (r.regime_order() or ["-"])[0], "dsm_mean_m": h.get("mean_m"),
                    "dsm_rmse_m": h.get("rmse_m"), "uncovered_m2": p.get("uncovered_m2"), "outside_m2": p.get("outside_m2")}
             if label == "pipeline" and gate is not None:
                 report = gate.evaluate(mesh, raw)

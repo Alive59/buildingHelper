@@ -214,7 +214,7 @@ def test_an_edit_that_lowers_the_index_is_rolled_back_and_the_region_returns(tmp
     assert "Earlier tries on this region" in steps[1]["prompt"][1]["content"]
     assert "ROLLED BACK" in steps[1]["prompt"][1]["content"]
     assert outcome["step_results"] == {"rolled_back": 1, "kept": 1}
-    assert outcome["intrinsic_end"]["failing"] == ["q_fitS", "q_fitH"]      # one flat plane under a gabled DSM still fails
+    assert outcome["intrinsic_end"]["failing"] == ["q_fitH"]      # one flat plane under a gabled DSM still fails
 
 
 def test_rebuild_is_refused_while_a_region_is_open(tmp_path):
@@ -270,8 +270,7 @@ def test_also_closes_the_other_cracks_in_one_step(tmp_path):
     mesh = two_cracked_boxes()
     script = {"a": [act("dismiss", diagnosis="two buildings on one lot"),
                     act("close_hole", "H1", by="stitch", tolerance_m=0.05, also=["H2"])]}
-    level = lambda bid: {**building(bid), "dsm_samples": [[x, y, 5.0] for x, y, _ in DSM]}     # flat roofs under a level DSM
-    (outcome, steps), = run(tmp_path, {"a": mesh}, script, entry_of=level).values()
+    (outcome, steps), = run(tmp_path, {"a": mesh}, script).values()
     assert [s["result"] for s in steps[:2]] == ["dismissed", "kept"]
     assert "same action carried out on 1 of 1 other holes" in steps[1]["notes"][-1]
     final = build_model(Mesh.read_obj(outcome["mesh_path"]), 0.0)
@@ -566,40 +565,3 @@ def test_a_surface_wound_against_its_neighbours_is_a_region_and_a_flip_mends_it(
     fixed = apply_local_fix(model, {"action": "flip_faces", "target": regions[0].targets[0], "params": {}}, building())
     assert sum(structure_defects(fixed.mesh).values()) == 0
     assert not [r for r in localize("topology", build_model(GABLE, 0.0), building()) if r.kind == "wound_against_neighbours"]
-
-
-def _block_on_a_level_roof():
-    """A level roof at 9 m with a 3 m high block on its east quarter, 10 cm of noise."""
-    rng = np.random.default_rng(0)
-    return [[x, y, 9.0 + (3.0 if x > 7.5 else 0.0) + float(rng.normal(0, 0.1))] for x, y, _ in DSM]
-
-
-def test_the_slope_score_tells_a_level_roof_from_a_pitched_one_whatever_stands_on_it():
-    from exception_agent.fit import fit_slope
-    flat = build(spec("flat", 0, 9.0), FP, 0.0)
-    assert fit_slope(GABLE, building())[0] > 0.95                      # pitched under a pitched DSM
-    assert fit_slope(flat, building())[0] < 0.2                        # level under a pitched DSM
-    block = {**building(), "dsm_samples": _block_on_a_level_roof()}
-    shed = build({"parts": [{"name": "a", "footprint": None, "eave_height": 8.3, "roof": {
-        "type": "shed", "rise": 2.0, "ridge_axis": None, "upslope_azimuth_deg": 90.0}}]}, FP, 0.0)
-    assert fit_slope(flat, block)[0] > 0.95                            # the block is a step, not a slope
-    assert fit_slope(shed, block)[0] < 0.2                             # a plane tilted toward the block
-    assert fit_height(shed, block)[0] > fit_height(flat, block)[0]     # ...which the height score alone prefers
-
-
-def test_a_plane_tilted_to_follow_a_block_on_a_level_roof_is_rolled_back(tmp_path):
-    flat = build(spec("flat", 0, 9.0), FP, 0.0)
-    entry = lambda bid: {**building(bid), "dsm_samples": _block_on_a_level_roof(), "_stub_reference": DSM}
-    (outcome, steps), = run(tmp_path, {"a": flat}, {"a": [act("refit_plane", "R1")]}, entry_of=entry, max_steps=1).values()
-    assert steps[0]["result"] == "rolled_back"
-    assert steps[0]["intrinsic_after"]["subscores"]["q_fitH"] > steps[0]["intrinsic_before"]["subscores"]["q_fitH"]
-    assert steps[0]["intrinsic_after"]["subscores"]["q_fitS"] < 0.2 < steps[0]["intrinsic_before"]["subscores"]["q_fitS"]
-
-
-def test_a_roof_surface_whose_slope_is_off_is_a_geometry_region():
-    shed = build({"parts": [{"name": "a", "footprint": None, "eave_height": 8.3, "roof": {
-        "type": "shed", "rise": 2.0, "ridge_axis": None, "upslope_azimuth_deg": 90.0}}]}, FP, 0.0)
-    level = {**building(), "dsm_samples": [[x, y, 9.3] for x, y, _ in DSM]}
-    regions = localize("geometry", build_model(shed, 0.0), level)
-    assert regions and "set_plane" in regions[0].actions
-    assert any("where the DSM is level" in r.title or "Its slope is off too" in " ".join(r.lines) for r in regions)

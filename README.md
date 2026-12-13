@@ -105,10 +105,7 @@ for a queue). Per building:
 2. Score it without the GT: BMQI's intrinsic sub-scores `q_topo`, `q_topoR`, `q_semantic`, `q_reg`,
    the fit to the inputs `q_fitP` (plan outline vs footprint) and `q_fitH` (mean height error against
    the DSM samples, as a share of the error of a flat box at the median DSM height; passes at 65 % or
-   less), `q_fitS` (roof slope: per roof plane, how pitched the mesh is against how pitched the DSM
-   under it is; the DSM slope is fitted around each sample by least absolute deviations and the middle
-   one is taken, so a step or roof equipment is not a slope, and slopes up to 0.04 rise over run count
-   as level), and `q_faces` (face limit). The index is their soft minimum.
+   less), and `q_faces` (face limit). The index is their soft minimum.
    Before the DSM is used, one vertical offset per building is removed (`--dsm-offset fit`, default):
    the median of pipeline mesh top minus DSM, fitted once and kept for every step, so a terrain offset
    between the DSM and the mesh is not taken for a roof defect. `--dsm-offset none` uses the DSM as given.
@@ -181,7 +178,7 @@ final gate; per step: regime, region, action, result and the sub-scores that mov
 | `config.py` | thresholds, budget, limits (frozen) |
 | `repair_loop.py`, `guidance_repair.md` | repair loop: pipeline mesh first, one region per step, re-score, keep or roll back, hidden final gate |
 | `intrinsic.py` | GT-free sub-scores and index, regime order |
-| `fit.py` | `q_fitP`, `q_fitH`, `q_fitS`: fit of a mesh to the footprint and the DSM samples (outline, heights, slopes) |
+| `fit.py` | `q_fitP`, `q_fitH`: fit of a mesh to the footprint and the DSM samples |
 | `surfaces.py` | mesh → named roof surfaces, walls, edges, holes, parts |
 | `localize.py` | per regime: concrete defect regions, worst first |
 | `repair_actions.py` | schema and region check of the repair loop's actions |
