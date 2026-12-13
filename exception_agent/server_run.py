@@ -131,14 +131,15 @@ def run(a: argparse.Namespace) -> Path:
     repair = a.loop == "repair"
     default = RepairBudget() if repair else Budget()
     steps, minutes = a.steps or default.max_steps, a.minutes or default.max_minutes
-    budget = (RepairBudget(steps, minutes, max_rebuilds=default.max_rebuilds if a.rebuilds is None else a.rebuilds)
+    budget = (RepairBudget(steps, minutes, max_rebuilds=default.max_rebuilds if a.rebuilds is None else a.rebuilds,
+                           roof_type=a.roof_type)
               if repair else Budget(steps, minutes))
     info = {"started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cases": ids,
             "llm": a.llm, "model": a.model if a.llm == "openai" else "stub",
             "base_url": a.base_url if a.llm == "openai" else None,
             "json_mode": a.json_mode, "vision": not a.no_vision, "extra_body": a.extra_body,
             "max_tokens": a.max_tokens, "budget": {"steps": budget.max_steps, "minutes": budget.max_minutes,
-                                                    **({"rebuilds": budget.max_rebuilds} if repair else {})},
+                                                    **({"rebuilds": budget.max_rebuilds, "roof_type": budget.roof_type} if repair else {})},
             "loop": a.loop, "gt_reference": not a.no_gt, "kit": a.kit, "dsm": "measured" if a.kit == "taito" else a.dsm, "scorer": a.scorer,
             "score": {"name": gate.score_name, "min": gate.score_min}, "git_commit": git_commit(),
             "python": platform.python_version(), "host": platform.node()}
@@ -194,6 +195,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--rebuilds", type=int,
                    help=f"repair loop: rebuild_full tries per building once no region is left "
                         f"(default {RepairBudget.max_rebuilds}; 0 stops with the current mesh instead)")
+    p.add_argument("--roof-type", choices=["keep", "free"], default=RepairBudget.roof_type,
+                   help="repair loop: keep undoes an edit that turns level roof pitched or pitched roof level "
+                        "(default); free lets the scores decide")
     p.add_argument("--dsm-tolerance", type=float, default=0.0,
                    help="repair loop: height difference to the DSM that q_fitH leaves uncharged, metres")
     p.add_argument("--dsm-offset", choices=["fit", "none"], default="fit",

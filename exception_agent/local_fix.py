@@ -444,6 +444,11 @@ def _refit_plane(e: _Edit, target, p: dict, building: dict) -> None:
     def rms(normal, dd):
         return float(np.sqrt(np.mean(((dd - S[:, :2] @ normal[:2]) / normal[2] - S[:, 2]) ** 2)))
 
+    level = math.hypot(s.normal[0], s.normal[1]) <= 0.01 * abs(s.normal[2])
+    if building.get("keep_roof_type") and level:
+        # The roof type is kept: a level surface stays level and only its height is fitted.
+        n, d = np.array([0.0, 0.0, 1.0]), float(np.median(S[:, 2]))
+        e.notes.append(f"{s.id} is level and the roof type is kept: only its height was fitted (the middle of the samples)")
     old = (np.asarray(s.normal), s.d)
     e.notes.append(f"{s.id}: plane fitted to {len(S)} dsm_samples ({found} {where}, {found - len(S)} left out as "
                    f"outliers); RMS of plane - samples {rms(*old):.2f} m before, {rms(n, d):.2f} m after")

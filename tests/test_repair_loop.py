@@ -230,7 +230,10 @@ def test_dismissed_region_is_not_raised_again_and_rebuild_must_beat_the_pipeline
     script = {"a": [act("dismiss", diagnosis="roof equipment"),
                     act("rebuild_full", geometry=spec("flat", 0, 12.0)),      # worse than the pipeline mesh
                     act("rebuild_full", geometry=spec("gable", 2.0))]}        # better
-    (outcome, steps), = run(tmp_path, {"a": mesh}, script).values()
+    (kept_type, steps), = run(tmp_path / "keep", {"a": mesh}, script).values()
+    assert [s["result"] for s in steps] == ["dismissed", "discarded", "discarded"]     # level to pitched: not while the type is kept
+    assert kept_type["provenance"] == "pipeline"
+    (outcome, steps), = run(tmp_path / "free", {"a": mesh}, script, roof_type="free").values()
     assert [s["result"] for s in steps] == ["dismissed", "discarded", "kept"]
     assert steps[1]["region"] is None and "No region is open" in steps[1]["prompt"][1]["content"]
     assert outcome["dismissed"][0]["diagnosis"] == "roof equipment"
@@ -565,3 +568,43 @@ def test_a_surface_wound_against_its_neighbours_is_a_region_and_a_flip_mends_it(
     fixed = apply_local_fix(model, {"action": "flip_faces", "target": regions[0].targets[0], "params": {}}, building())
     assert sum(structure_defects(fixed.mesh).values()) == 0
     assert not [r for r in localize("topology", build_model(GABLE, 0.0), building()) if r.kind == "wound_against_neighbours"]
+
+
+SHED = {"parts": [{"name": "a", "footprint": None, "eave_height": 8.3, "roof": {
+    "type": "shed", "rise": 2.0, "ridge_axis": None, "upslope_azimuth_deg": 90.0}}]}
+
+
+def _block_on_a_level_roof():
+    """A level roof at 9 m with a 3 m high block on its east quarter, 10 cm of noise: the
+    least-squares plane through it is tilted, and lies closer to it than the level roof."""
+    rng = np.random.default_rng(0)
+    return [[x, y, 9.0 + (3.0 if x > 7.5 else 0.0) + float(rng.normal(0, 0.1))] for x, y, _ in DSM]
+
+
+def test_roof_type_change_is_the_share_of_the_roof_that_turns_level_or_pitched():
+    from exception_agent.fit import roof_type_change
+    flat, higher, shed = build(spec("flat", 0, 9.0), FP, 0.0), build(spec("flat", 0, 11.0), FP, 0.0), build(SHED, FP, 0.0)
+    assert roof_type_change(flat, higher) == 0.0                   # a height change is not a type change
+    assert roof_type_change(flat, shed) > 0.9 and roof_type_change(shed, flat) > 0.9
+    assert roof_type_change(GABLE, build(spec("gable", 2.5), FP, 0.0)) < 0.02     # steeper, still pitched
+
+
+def test_an_edit_that_tilts_a_level_roof_is_rolled_back_and_refit_keeps_it_level(tmp_path):
+    flat = build(spec("flat", 0, 8.0), FP, 0.0)
+    entry = lambda bid: {**building(bid), "dsm_samples": _block_on_a_level_roof(), "_stub_reference": DSM}
+    script = {"a": [act("set_plane", "R1", pitch_deg=12.0, azimuth_deg=90.0, height_m=9.75), act("refit_plane", "R1")]}
+    (outcome, steps), = run(tmp_path, {"a": flat}, script, entry_of=entry, max_steps=2).values()
+    assert steps[0]["result"] == "rolled_back" and "from level to pitched" in steps[1]["prompt"][1]["content"]
+    assert steps[0]["intrinsic_after"]["subscores"]["q_fitH"] > steps[0]["intrinsic_before"]["subscores"]["q_fitH"]
+    assert steps[1]["result"] == "kept" and "only its height was fitted" in " ".join(steps[1]["notes"])
+    final = build_model(Mesh.read_obj(outcome["mesh_path"]), 0.0)
+    assert all(r.pitch_deg < 0.5 for r in final.roofs())
+
+
+def test_with_roof_type_free_the_scores_alone_decide(tmp_path):
+    flat = build(spec("flat", 0, 8.0), FP, 0.0)
+    entry = lambda bid: {**building(bid), "dsm_samples": _block_on_a_level_roof(), "_stub_reference": DSM}
+    (outcome, steps), = run(tmp_path, {"a": flat}, {"a": [act("refit_plane", "R1")]}, entry_of=entry,
+                            max_steps=1, roof_type="free").values()
+    assert steps[0]["result"] == "kept"
+    assert any(r.pitch_deg > 5 for r in build_model(Mesh.read_obj(outcome["mesh_path"]), 0.0).roofs())

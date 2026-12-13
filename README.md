@@ -134,6 +134,12 @@ for a queue). Per building:
    wound like their neighbours are not offered for a flip. Position regions come in the order of
    what holds `q_fitP`: the farthest piece first when the distance term is the lower one. A region is set aside after
    `max_tries_per_region` edits (2).
+   The roof type of the mesh is kept (`--roof-type keep`, default): an edit or a rebuild that turns more
+   than 2 % of the roof from level to pitched or from pitched to level is undone, whatever the scores
+   say, and `refit_plane` on a level surface fits its height only. On the Taito cases the DSM is too
+   rough to tell a level roof from a pitched one (it reads 5 to 25 degrees around the samples of level
+   GT roofs), and every kept tilt lowered the hidden roof type score. `--roof-type free` lets the
+   scores decide.
 7. `rebuild_full` is offered only when no region is left and a sub-score still fails; it is kept only
    if it beats both the pipeline mesh and the current mesh (at most `max_rebuilds`, 2; `--rebuilds 0`
    stops with the current mesh instead), and only if no sub-score is below the pipeline mesh's or the

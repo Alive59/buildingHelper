@@ -178,6 +178,40 @@ def fit_height(mesh: Mesh, building: dict, params: FitParams = FitParams()) -> t
     return score_from_defect(share / (9.0 * params.flat_share_pass)), data
 
 
+# --- roof type ----------------------------------------------------------------------------------
+
+TYPE_TOLERANCE = 0.01     # rise over run up to which a roof face is level (BMQI's roof type tolerance)
+
+
+def pitchedness(slope: float, tolerance: float = TYPE_TOLERANCE) -> float:
+    """Share of a slope (rise over run) above the tolerance: 0 for a level face, toward 1 for a steep one."""
+    return max(slope - tolerance, 0.0) / slope if slope > 0 else 0.0
+
+
+def roof_type_change(before: Mesh, after: Mesh, points: int = 2500) -> float:
+    """Share of the roof whose type differs between two meshes: at grid points both cover, the
+    mean difference in pitchedness of the top face (level against pitched, not the height)."""
+    if not before.faces or not after.faces:
+        return 0.0
+    V = np.asarray(before.vertices, dtype=float)
+    lo, hi = V[:, :2].min(axis=0), V[:, :2].max(axis=0)
+    step = max(float(np.sqrt(max(float(np.prod(hi - lo)), 1e-9) / points)), 0.05)
+    xs, ys = np.arange(lo[0] + step / 2, hi[0], step), np.arange(lo[1] + step / 2, hi[1], step)
+    xy = np.array([(x, y) for x in xs for y in ys], dtype=float).reshape(-1, 2)
+
+    def pitched(mesh):
+        z, face = top_surface(mesh, xy)
+        W, F = np.asarray(mesh.vertices, dtype=float), np.asarray(mesh.faces, dtype=np.int64).reshape(-1, 3)
+        n = np.cross(W[F[:, 1]] - W[F[:, 0]], W[F[:, 2]] - W[F[:, 0]])
+        slope = np.hypot(n[:, 0], n[:, 1]) / np.maximum(np.abs(n[:, 2]), 1e-12)
+        p = np.where(slope > 0, np.maximum(slope - TYPE_TOLERANCE, 0.0) / np.maximum(slope, 1e-12), 0.0)
+        ok = (face >= 0) & (n[np.clip(face, 0, None), 2] > 0)
+        return np.where(ok, p[np.clip(face, 0, None)], np.nan)
+    a, b = pitched(before), pitched(after)
+    both = np.isfinite(a) & np.isfinite(b)
+    return float(np.abs(a[both] - b[both]).mean()) if both.any() else 0.0
+
+
 # --- plan position --------------------------------------------------------------------------
 
 def _shapely():
