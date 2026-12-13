@@ -17,7 +17,8 @@ where no such wall exists (a mesh that is shifted, turned, too wide or too short
 """
 import numpy as np
 
-from .fit import footprint_polygon
+from .fit import fit_position, footprint_polygon
+from .gate import structure_defects
 from .local_fix import FixError, collapse_degenerate
 from .mesh import Mesh
 from .surfaces import SurfaceModel, build_model, weld
@@ -101,12 +102,13 @@ def _corners(fp, piece) -> np.ndarray:
     return xy[keep].reshape(-1, 2)
 
 
-def _cuts_across(model: SurfaceModel, fp, piece) -> dict:
+def _cuts_across(model: SurfaceModel, fp, piece, at: str = "corners") -> dict:
     """Edges of which a part lies in `piece`, off the footprint: a cut opposite each footprint
     corner of the piece, or at the middle of that part when there is none."""
     import shapely
     V, cuts = model.V, {}
-    room, inside, corners = piece.buffer(1e-3), fp.buffer(1e-3), _corners(fp, piece)
+    room, inside = piece.buffer(1e-3), fp.buffer(1e-3)
+    corners = _corners(fp, piece) if at == "corners" else np.zeros((0, 2))
     for i, j in _edges(model):
         a, b = V[i, :2], V[j, :2]
         length = float(np.linalg.norm(b - a))
@@ -148,9 +150,40 @@ def _cuts_along(model: SurfaceModel, front, points: np.ndarray) -> dict:
     return cuts
 
 
-def clip_to_footprint(model: SurfaceModel, building: dict, piece, cut: bool = True) -> tuple[Mesh, list[str]]:
-    """Pull the vertices of the mesh that lie in `piece` (an area outside the footprint) onto
-    the footprint outline."""
+def _soundest(model: SurfaceModel, building: dict, tries) -> tuple[Mesh, list[str]]:
+    """The best of `tries` (callables that return (mesh, notes)). The ways differ in where an
+    edge is cut and whether a roof vertex slides on its plane; which one keeps the mesh sound
+    depends on the faces around the area. First come those that leave no more open, over-shared
+    or wrongly wound edges than the mesh had; among them the one closest to the footprint, and
+    of two equally close the one with fewer faces. If none is sound, the least unsound."""
+    had = sum(structure_defects(model.mesh).values())
+    found, error = [], None
+    for attempt in tries:
+        try:
+            mesh, notes = attempt()
+        except FixError as e:
+            error = error or e
+            continue
+        more = max(sum(structure_defects(mesh).values()) - had, 0)
+        try:
+            fit = fit_position(mesh, building)[0]
+        except Exception:
+            fit = 0.0
+        found.append((more, -round(fit, 2), len(mesh.faces), len(found), mesh, notes))
+    if not found:
+        raise error
+    best = min(found, key=lambda f: f[:4])
+    return best[4], best[5]
+
+
+def clip_to_footprint(model: SurfaceModel, building: dict, piece) -> tuple[Mesh, list[str]]:
+    """Pull the part of the mesh that lies in `piece` (an area outside the footprint) onto the
+    footprint outline."""
+    return _soundest(model, building, [lambda at=at, slide=slide: _clip(model, building, piece, True, at, slide)
+                             for slide in (True, False) for at in ("corners", "middle")])
+
+
+def _clip(model: SurfaceModel, building: dict, piece, cut: bool, at: str, slide: bool) -> tuple[Mesh, list[str]]:
     import shapely
     fp = footprint_polygon(building)
     V = model.V.copy()
@@ -158,11 +191,11 @@ def clip_to_footprint(model: SurfaceModel, building: dict, piece, cut: bool = Tr
     off = shapely.distance(shapely.points(V[:, :2]), fp) > 1e-4
     move = np.flatnonzero(inside & off)
     if not len(move):
-        cuts = _cuts_across(model, fp, piece) if cut else {}
+        cuts = _cuts_across(model, fp, piece, at) if cut else {}
         if not cuts:
             raise FixError("no vertex of the mesh lies in this area outside the footprint and no edge passes "
                            f"through it over {MIN_CUT_M} m or more: nothing to pull in")
-        mesh, notes = clip_to_footprint(_split_edges(model, cuts), building, piece, cut=False)
+        mesh, notes = _clip(_split_edges(model, cuts), building, piece, False, at, slide)
         return mesh, [f"no vertex stood in the area: {len(cuts)} edges that cross it got a new vertex there first"] + notes
     target = _nearest(fp.exterior, V[move, :2])
     corners = _corners(fp, piece)
@@ -183,7 +216,7 @@ def clip_to_footprint(model: SurfaceModel, building: dict, piece, cut: bool = Tr
     slid = 0
     for v, (x, y) in zip(move, target):
         zs = []
-        for s in roofs.get(int(v), []):
+        for s in roofs.get(int(v), []) if slide else []:
             z = model.plane_z(s.id, float(x), float(y))
             if z is not None:
                 zs.append(min(max(z, s.z_min), s.z_max))       # stay within the heights the roof surface has
@@ -192,14 +225,18 @@ def clip_to_footprint(model: SurfaceModel, building: dict, piece, cut: bool = Tr
             slid += 1
         V[v, 0], V[v, 1] = x, y
     notes = [f"{len(move)} vertices pulled onto the footprint outline, mean move {step.mean():.2f} m, largest "
-             f"{step.max():.2f} m; {slid} of them slid on their roof plane"]
+             f"{step.max():.2f} m; " + (f"{slid} of them slid on their roof plane" if slide else "heights kept")]
     return _result(V, [tuple(int(v) for v in f) for f in model.F], notes)
 
 
-def extend_to_footprint(model: SurfaceModel, building: dict, piece, cut: bool = True) -> tuple[Mesh, list[str]]:
+def extend_to_footprint(model: SurfaceModel, building: dict, piece) -> tuple[Mesh, list[str]]:
     """Push the vertices of the mesh outline along `piece` (an area of the footprint the mesh
     does not cover) straight out across the area, to where it ends: the footprint outline.
     Each vertex moves along the outward normal of the outline it stands on. Heights stay."""
+    return _soundest(model, building, [lambda at=at: _extend(model, building, piece, True, at) for at in ("corners", "middle")])
+
+
+def _extend(model: SurfaceModel, building: dict, piece, cut: bool, at: str) -> tuple[Mesh, list[str]]:
     import shapely
     fp = footprint_polygon(building)
     front = _front(fp, piece)                             # the mesh outline along the area
@@ -252,13 +289,13 @@ def extend_to_footprint(model: SurfaceModel, building: dict, piece, cut: bool = 
     if not moved and not blocked and cut:
         # No vertex on the mesh outline along the area: the outline cuts straight across a corner
         # of the footprint. A new vertex opposite each such corner (or at the middle) can go out.
-        corners = _corners(fp, piece)
+        corners = _corners(fp, piece) if at == "corners" else np.zeros((0, 2))
         feet = _nearest(front, corners) if len(corners) else np.zeros((0, 2))
         longest = max(shapely.get_parts(front), key=lambda g: g.length)
         feet = np.vstack([feet, shapely.get_coordinates(longest.interpolate(0.5, normalized=True))])
         cuts = _cuts_along(model, front, feet)
         if cuts:
-            mesh, notes = extend_to_footprint(_split_edges(model, cuts), building, piece, cut=False)
+            mesh, notes = _extend(_split_edges(model, cuts), building, piece, False, at)
             return mesh, [f"no vertex stood on the mesh outline along the area: {len(cuts)} edges of the outline "
                           "got a new vertex there first"] + notes
     if not moved:

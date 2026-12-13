@@ -432,6 +432,10 @@ def _no_gain(before: IntrinsicReport, after: IntrinsicReport, model: SurfaceMode
         # Only an edit on a topology region may open the mesh on the way (remove, then close).
         return (f"the edit left {more} more open, over-shared or wrongly wound edges than before "
                 f"({_structure(before)} -> {_structure(after)})")
+    over = after.faces > after.max_faces and after.faces > before.faces
+    if over and regime != "topology":
+        # Closing a hole may cost faces that a later merge wins back; no other edit may go over.
+        return f"the edit takes the mesh to {after.faces} faces, over the limit of {after.max_faces}"
     if after.index >= before.index + GAIN:
         return None                     # a clear gain, even where a passing sub-score (the face count) now fails
     lost = [k for k, v in after.subscores.items()

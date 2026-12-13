@@ -512,3 +512,12 @@ def test_an_edit_outside_topology_may_not_leave_new_structure_defects():
     assert "3 more open" in why
     assert _no_gain(rep(0), rep(3, q_fitP=0.75), whole, whole, "topology") is None
     assert _no_gain(rep(3), rep(3, q_fitP=0.75), whole, whole, "position") is None
+
+
+def test_only_a_topology_edit_may_take_the_mesh_over_the_face_limit():
+    from exception_agent.repair_loop import _no_gain
+    whole = build_model(GABLE, 0.0)
+    before, after = _report(), _report(q_fitP=0.75, q_faces=0.95)
+    after.faces = 270
+    assert "over the limit of 256" in _no_gain(before, after, whole, whole, "position")
+    assert _no_gain(before, after, whole, whole, "topology") is None
