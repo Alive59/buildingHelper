@@ -128,7 +128,10 @@ for a queue). Per building:
    the other sub-scores lost. Otherwise it is rolled back. `q_topo` is held below 1 while the mesh
    has anything the final gate's watertight and manifold checks count (open edge, edge with more than
    two faces, repeated corner, two faces wound against each other), and an edit outside the topology
-   regime that adds one is rolled back. Position regions come in the order of
+   regime that adds one is rolled back; an edit on a topology region may open edges on the way but may
+   not add any of the other three. A surface whose faces are all wound against the surfaces around it
+   is a topology region of its own (`flip_faces`); faces that only point against their surface but are
+   wound like their neighbours are not offered for a flip. Position regions come in the order of
    what holds `q_fitP`: the farthest piece first when the distance term is the lower one. A region is set aside after
    `max_tries_per_region` edits (2).
 7. `rebuild_full` is offered only when no region is left and a sub-score still fails; it is kept only

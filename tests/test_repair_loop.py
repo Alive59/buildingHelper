@@ -532,3 +532,36 @@ def test_a_rebuild_may_not_score_below_the_pipeline_mesh_or_the_current_mesh_on_
     assert _below(flat_box, pipeline) == []                    # the old rule let this one through
     assert _below(flat_box, pipeline, current) == ["q_fitH"]
     assert _below(flat_box, None, current) == ["q_fitH"] and _below(flat_box, None, None) == []
+
+
+def test_no_edit_may_add_over_shared_edges_or_faces_wound_against_their_neighbour():
+    from exception_agent.repair_loop import _no_gain
+    whole = build_model(GABLE, 0.0)
+
+    def rep(wound, opened=0, **subs):
+        r = _report(**subs)
+        r.data["q_topo"] = {"open_edges": opened, "non_manifold_edges": 0, "degenerate_faces": 0,
+                            "inconsistent_edges": wound}
+        return r
+    assert "wound against their neighbour" in _no_gain(rep(0), rep(4, q_fitP=0.75), whole, whole, "topology")
+    assert _no_gain(rep(0), rep(0, 3, q_fitP=0.75), whole, whole, "topology") is None    # opening is allowed there
+    assert _no_gain(rep(8), rep(0), whole, whole, "topology") is None                     # mending them is a gain
+
+
+def test_a_surface_wound_against_its_neighbours_is_a_region_and_a_flip_mends_it(tmp_path):
+    from exception_agent.gate import structure_defects
+    from exception_agent.local_fix import apply_local_fix
+    good = build_model(GABLE, 0.0)
+    wall = next(s for s in good.walls())
+    faces = [tuple(f) for f in good.F.tolist()]
+    for f in wall.faces:
+        a, b, c = faces[f]
+        faces[f] = (a, c, b)
+    bad = Mesh([tuple(v) for v in good.V.tolist()], faces)
+    assert structure_defects(bad)["inconsistent_edges"] > 0
+    model = build_model(bad, 0.0)
+    regions = [r for r in localize("topology", model, building()) if r.kind == "wound_against_neighbours"]
+    assert len(regions) == 1 and regions[0].actions == ["flip_faces"]
+    fixed = apply_local_fix(model, {"action": "flip_faces", "target": regions[0].targets[0], "params": {}}, building())
+    assert sum(structure_defects(fixed.mesh).values()) == 0
+    assert not [r for r in localize("topology", build_model(GABLE, 0.0), building()) if r.kind == "wound_against_neighbours"]

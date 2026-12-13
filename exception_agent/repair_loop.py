@@ -204,6 +204,8 @@ class RepairHarness(Harness):
                 keep = after.index > bar + EPS and not lower
                 verdict = "KEPT" if keep else (
                     f"DISCARDED: {', '.join(lower)} is below the pipeline mesh's or the current mesh's" if lower else
+                    f"DISCARDED: it does not score above the current mesh ({report.index:.3f})"
+                    if report and report.index >= bar - EPS else
                     f"DISCARDED: it does not score above the pipeline mesh ({pipeline_report.index:.3f})"
                     if pipeline_report else "DISCARDED")
                 log["result"] = "kept" if keep else "discarded"
@@ -416,8 +418,8 @@ def defect_count(model: SurfaceModel) -> int:
             + sum(len(s.inverted_faces) for s in model.surfaces.values()))
 
 
-def _structure(report: IntrinsicReport) -> int:
-    return sum((report.data.get("q_topo") or {}).values())
+def _structure(report: IntrinsicReport, open_edges: bool = True) -> int:
+    return sum(v for k, v in (report.data.get("q_topo") or {}).items() if open_edges or k != "open_edges")
 
 
 def _below(after, *others) -> list[str]:
@@ -439,6 +441,12 @@ def _no_gain(before: IntrinsicReport, after: IntrinsicReport, model: SurfaceMode
         # Only an edit on a topology region may open the mesh on the way (remove, then close).
         return (f"the edit left {more} more open, over-shared or wrongly wound edges than before "
                 f"({_structure(before)} -> {_structure(after)})")
+    more = _structure(after, False) - _structure(before, False)
+    if more > 0:
+        # ... and no edit at all may add what closing cannot mend: an edge with more than two
+        # faces, a face with a repeated corner, two faces wound against each other.
+        return (f"the edit left {more} more over-shared edges, faces with no area or faces wound against "
+                f"their neighbour than before ({_structure(before, False)} -> {_structure(after, False)})")
     over = after.faces > after.max_faces and after.faces > before.faces
     if over and regime != "topology":
         # Closing a hole may cost faces that a later merge wins back; no other edit may go over.
@@ -450,7 +458,7 @@ def _no_gain(before: IntrinsicReport, after: IntrinsicReport, model: SurfaceMode
     if lost:
         return f"{', '.join(lost)} fell below the pass mark"
     rose = any(v >= before.subscores.get(k, 0.0) + GAIN for k, v in after.subscores.items())
-    if rose or defect_count(model_after) < defect_count(model):
+    if rose or defect_count(model_after) < defect_count(model) or _structure(after) < _structure(before):
         return None
     # q_fitP is the lower of an area term and a distance term, and the distance term is held by
     # the farthest piece. An edit that raises a term q_fitP does not show yet is a gain too, as

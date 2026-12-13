@@ -78,6 +78,21 @@ def _describe(model: SurfaceModel, sids) -> list[str]:
 
 # --- topology -------------------------------------------------------------------------------
 
+def _same_way(F, reversed_faces=()) -> int:
+    """Edges that two or more faces run along in the same direction (what the gate's manifold
+    check calls inconsistent orientation), counted with `reversed_faces` wound the other way."""
+    turn = set(int(f) for f in reversed_faces)
+    seen = defaultdict(int)
+    for f, (a, b, c) in enumerate(np.asarray(F).tolist()):
+        if len({a, b, c}) < 3:
+            continue
+        if f in turn:
+            b, c = c, b
+        for e in ((a, b), (b, c), (c, a)):
+            seen[e] += 1
+    return sum(1 for n in seen.values() if n > 1)
+
+
 def localize_topology(model: SurfaceModel, building: dict, th: GateThresholds, fit: FitParams) -> list[Region]:
     out = []
     g = model.ground_z
@@ -158,7 +173,27 @@ def localize_topology(model: SurfaceModel, building: dict, th: GateThresholds, f
                 edges=[(u, v) for u, v, _ in items], vertices=verts,
                 labels=_surface_labels(model, sids[:8]), bbox=_bbox(model.V[verts])))
 
+    same_way = _same_way(model.F)
     for s in model.surfaces.values():
+        if s.inverted_faces and _same_way(model.F, s.inverted_faces) > same_way:
+            # Their normals point against the surface's, but along their edges they are wound like
+            # their neighbours (a face folded over): reversing them would break the winding.
+            continue
+        if not s.inverted_faces:
+            mended = same_way - _same_way(model.F, s.faces)
+            if mended > 0:
+                pts = model.V[model.F[s.faces]].reshape(-1, 3)
+                out.append(Region(
+                    key=_key("against", pts.mean(axis=0)), regime="topology", kind="wound_against_neighbours",
+                    severity=s.area,
+                    title=f"{s.id}: all its {len(s.faces)} faces are wound against the surfaces around it",
+                    lines=[model.describe_surface(s.id),
+                           f"Two faces that share an edge must run along it in opposite directions. On {same_way} "
+                           f"edges of this mesh two faces run the same way; reversing {s.id} mends {mended} of them.",
+                           "Surfaces around it:"] + _describe(model, s.neighbors[:8]),
+                    targets=[s.id], actions=["flip_faces"], faces=s.faces,
+                    labels={s.id: s.centroid}, bbox=_bbox(pts)))
+            continue
         if s.inverted_faces:
             pts = model.V[model.F[s.inverted_faces]].reshape(-1, 3)
             area = float(model.face_area[s.inverted_faces].sum())
