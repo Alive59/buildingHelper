@@ -188,6 +188,18 @@ def pitchedness(slope: float, tolerance: float = TYPE_TOLERANCE) -> float:
     return max(slope - tolerance, 0.0) / slope if slope > 0 else 0.0
 
 
+def _pitched_at(mesh: Mesh, xy: np.ndarray):
+    """Per point: pitchedness of the top face (NaN where no up-facing face covers it), its height, its face."""
+    z, face = top_surface(mesh, xy)
+    W, F = np.asarray(mesh.vertices, dtype=float), np.asarray(mesh.faces, dtype=np.int64).reshape(-1, 3)
+    n = np.cross(W[F[:, 1]] - W[F[:, 0]], W[F[:, 2]] - W[F[:, 0]])
+    slope = np.hypot(n[:, 0], n[:, 1]) / np.maximum(np.abs(n[:, 2]), 1e-12)
+    p = np.where(slope > 0, np.maximum(slope - TYPE_TOLERANCE, 0.0) / np.maximum(slope, 1e-12), 0.0)
+    f = np.clip(face, 0, None)
+    ok = (face >= 0) & (n[f, 2] > 0)
+    return np.where(ok, p[f], np.nan), z, np.where(ok, face, -1)
+
+
 def roof_type_change(before: Mesh, after: Mesh, points: int = 2500) -> float:
     """Share of the roof whose type differs between two meshes: at grid points both cover, the
     mean difference in pitchedness of the top face (level against pitched, not the height)."""
@@ -198,18 +210,35 @@ def roof_type_change(before: Mesh, after: Mesh, points: int = 2500) -> float:
     step = max(float(np.sqrt(max(float(np.prod(hi - lo)), 1e-9) / points)), 0.05)
     xs, ys = np.arange(lo[0] + step / 2, hi[0], step), np.arange(lo[1] + step / 2, hi[1], step)
     xy = np.array([(x, y) for x in xs for y in ys], dtype=float).reshape(-1, 2)
-
-    def pitched(mesh):
-        z, face = top_surface(mesh, xy)
-        W, F = np.asarray(mesh.vertices, dtype=float), np.asarray(mesh.faces, dtype=np.int64).reshape(-1, 3)
-        n = np.cross(W[F[:, 1]] - W[F[:, 0]], W[F[:, 2]] - W[F[:, 0]])
-        slope = np.hypot(n[:, 0], n[:, 1]) / np.maximum(np.abs(n[:, 2]), 1e-12)
-        p = np.where(slope > 0, np.maximum(slope - TYPE_TOLERANCE, 0.0) / np.maximum(slope, 1e-12), 0.0)
-        ok = (face >= 0) & (n[np.clip(face, 0, None), 2] > 0)
-        return np.where(ok, p[np.clip(face, 0, None)], np.nan)
-    a, b = pitched(before), pitched(after)
+    a, b = _pitched_at(before, xy)[0], _pitched_at(after, xy)[0]
     both = np.isfinite(a) & np.isfinite(b)
     return float(np.abs(a[both] - b[both]).mean()) if both.any() else 0.0
+
+
+MIN_EVIDENCE_SAMPLES = 6
+
+
+def roof_type_evidence(before: Mesh, after: Mesh, building: dict) -> dict | None:
+    """What the DSM says about a change of roof type: over the DSM samples where the top face
+    turned from level to pitched or back, the mean height error before and after. A level
+    surface is taken at its best height (the middle of its samples), so that a level roof which
+    merely stood too low does not make any tilt look like a gain. None without enough samples."""
+    samples = np.asarray(building.get("dsm_samples") or [], dtype=float).reshape(-1, 3)
+    if len(samples) < MIN_EVIDENCE_SAMPLES or not before.faces or not after.faces:
+        return None
+    (pa, za, fa), (pb, zb, _) = _pitched_at(before, samples[:, :2]), _pitched_at(after, samples[:, :2])
+    turned = np.isfinite(pa) & np.isfinite(pb) & (np.abs(pa - pb) > 0.2)
+    if int(turned.sum()) < MIN_EVIDENCE_SAMPLES:
+        return None
+    z = samples[:, 2]
+    err_before = np.abs(za - z)
+    V, F = np.asarray(before.vertices, dtype=float), np.asarray(before.faces, dtype=np.int64).reshape(-1, 3)
+    for key in {round(float(za[i]), 1) for i in np.flatnonzero(turned & (pa == 0.0))}:
+        # one level surface of the mesh before: every turned sample under a level face at this height
+        group = turned & (pa == 0.0) & (np.round(za, 1) == key)
+        err_before[group] = np.minimum(err_before[group].mean(), np.abs(z[group] - np.median(z[group])).mean())
+    return {"samples": int(turned.sum()), "before_m": float(err_before[turned].mean()),
+            "after_m": float(np.abs(zb - z)[turned].mean())}
 
 
 # --- plan position --------------------------------------------------------------------------

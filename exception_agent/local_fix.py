@@ -445,10 +445,21 @@ def _refit_plane(e: _Edit, target, p: dict, building: dict) -> None:
         return float(np.sqrt(np.mean(((dd - S[:, :2] @ normal[:2]) / normal[2] - S[:, 2]) ** 2)))
 
     level = math.hypot(s.normal[0], s.normal[1]) <= 0.01 * abs(s.normal[2])
-    if building.get("keep_roof_type") and level:
-        # The roof type is kept: a level surface stays level and only its height is fitted.
-        n, d = np.array([0.0, 0.0, 1.0]), float(np.median(S[:, 2]))
-        e.notes.append(f"{s.id} is level and the roof type is kept: only its height was fitted (the middle of the samples)")
+    mode = building.get("roof_type")
+    if level and mode in ("keep", "evidence"):
+        # A level surface turns pitched only on strong evidence: the tilted plane must leave at most
+        # `roof_type_evidence` (half) of the height error the best level plane leaves. Roof equipment and
+        # DSM noise tilt a least-squares plane without that.
+        middle = float(np.median(S[:, 2]))
+        flat_err = float(np.abs(S[:, 2] - middle).mean())
+        tilt_err = float(np.abs((d - S[:, :2] @ n[:2]) / n[2] - S[:, 2]).mean())
+        share = float(building.get("roof_type_evidence", 0.5))
+        if mode == "keep" or tilt_err > share * flat_err:
+            n, d = np.array([0.0, 0.0, 1.0]), middle
+            e.notes.append(f"{s.id} is level and stays level, only its height was fitted (the middle of the samples): "
+                           + ("the roof type is kept" if mode == "keep" else
+                              f"the DSM does not show a slope clearly, a tilted plane leaves {tilt_err:.2f} m of mean "
+                              f"height error against {flat_err:.2f} m for a level one (it would need {share * flat_err:.2f} m or less)"))
     old = (np.asarray(s.normal), s.d)
     e.notes.append(f"{s.id}: plane fitted to {len(S)} dsm_samples ({found} {where}, {found - len(S)} left out as "
                    f"outliers); RMS of plane - samples {rms(*old):.2f} m before, {rms(n, d):.2f} m after")

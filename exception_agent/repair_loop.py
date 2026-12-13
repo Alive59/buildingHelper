@@ -23,7 +23,7 @@ from pathlib import Path
 from .actions import RejectedOutput
 from .builder import BuildError, build
 from .config import Limits, RepairBudget
-from .fit import FitParams, prefit_dsm, roof_type_change
+from .fit import FitParams, prefit_dsm, roof_type_change, roof_type_evidence
 from .gate import Gate
 from .harness import Harness
 from .intrinsic import REGIME_OF, IntrinsicReport, IntrinsicScorer
@@ -42,7 +42,7 @@ EPS = 1e-6   # an index change below this is no change
 
 
 def repair_system_prompt(threshold: float, max_faces: int, tolerance_m: float, flat_share: float = 0.65,
-                         guidance_path: Path = GUIDANCE_PATH, keep_roof_type: bool = True) -> str:
+                         guidance_path: Path = GUIDANCE_PATH, roof_type: str = "evidence") -> str:
     scores = (f"- every sub-score at or above {threshold:g}, q_topo exactly 1 (a closed solid has no open edge "
               f"at all), the face count at most {max_faces}\n"
               "- q_topo, q_topoR: a closed solid with a sound roof (no open edges, no edge with more than two "
@@ -53,11 +53,14 @@ def repair_system_prompt(threshold: float, max_faces: int, tolerance_m: float, f
               f"a flat box at the median height would have; it passes at {100 * flat_share:.0f} % or less"
               + (f" (differences up to {tolerance_m:g} m are free)" if tolerance_m else "") + "\n"
               "- q_semantic: walls vertical; q_reg: no sliver faces\n"
-              + ("- roof type: a level roof surface stays level and a pitched one stays pitched. An edit that "
-                 "turns more than a small share of the roof from one to the other is undone, whatever the "
-                 "scores say: the DSM is too rough (roof equipment, noise) to tell a level roof from a "
-                 "pitched one. Heights may change; refit_plane on a level surface fits its height only\n"
-                 if keep_roof_type else "")
+              + ("- roof type: an edit that turns a level roof surface pitched, or a pitched one level, on more "
+                 "than a small share of the roof is undone" + (
+                     " unless the DSM shows it clearly: the mean height error over that part must at least halve, "
+                     "with a level surface taken at its best height. " if roof_type == "evidence" else ", whatever the scores say. ")
+                 + "Roof equipment and DSM noise tilt a fitted plane without the roof being pitched. Heights may "
+                 "always change; refit_plane on a level surface fits its height only" + (
+                     " unless a tilted plane leaves half the error or less" if roof_type == "evidence" else "") + "\n"
+                 if roof_type in ("keep", "evidence") else "")
               + "- index: close to the lowest sub-score. An edit is kept only when it gains something: the index "
               "does not drop, no sub-score that passed fails, and a sub-score rises, a defect goes away or the "
               "plan comes closer to the footprint by more than the other sub-scores lose. Otherwise the mesh "
@@ -76,7 +79,7 @@ class RepairHarness(Harness):
         self.localizer_errors: list[str] = []
         self.system = repair_system_prompt(gate.thresholds.intrinsic_min, gate.thresholds.max_faces,
                                            fit.dsm_tolerance_m, fit.flat_share_pass,
-                                           keep_roof_type=budget.roof_type == "keep")
+                                           roof_type=budget.roof_type)
 
     # --- one building --------------------------------------------------------
 
@@ -97,8 +100,8 @@ class RepairHarness(Harness):
         # One vertical offset between the DSM and the starting mesh, fitted once and kept: the
         # score, the localizer, refit_plane and the prompt all read the shifted heights.
         building, _ = prefit_dsm(current, building, self.fit)
-        if self.budget.roof_type == "keep":
-            building = {**building, "keep_roof_type": True}
+        if self.budget.roof_type in ("keep", "evidence"):
+            building = {**building, "roof_type": self.budget.roof_type, "roof_type_evidence": self.budget.roof_type_evidence}
         report = self.scorer(current, building) if current else None
         pipeline_report = report
         provenance = "pipeline" if current else "none"
@@ -209,7 +212,7 @@ class RepairHarness(Harness):
                 # ... nor below the current mesh's: a flat box that trades the roof the edits
                 # reached for a perfect plan outline is not an improvement.
                 lower = _below(after, pipeline_report, report)
-                turned = self._type_change(current, candidate)
+                turned = self._type_change(current, candidate, building)
                 keep = after.index > bar + EPS and not lower and not turned
                 verdict = "KEPT" if keep else (
                     f"DISCARDED: {turned}" if turned else
@@ -220,7 +223,7 @@ class RepairHarness(Harness):
                     if pipeline_report else "DISCARDED")
                 log["result"] = "kept" if keep else "discarded"
             else:
-                why_not = self._type_change(current, candidate) or _no_gain(report, after, model, build_model(candidate, ground), regime)
+                why_not = self._type_change(current, candidate, building) or _no_gain(report, after, model, build_model(candidate, ground), regime)
                 keep = why_not is None
                 verdict = "KEPT" if keep else f"ROLLED BACK: {why_not}, the mesh is as before"
                 log["result"] = "kept" if keep else "rolled_back"
@@ -241,16 +244,27 @@ class RepairHarness(Harness):
 
     # --- pieces --------------------------------------------------------------
 
-    def _type_change(self, current: Mesh | None, candidate: Mesh) -> str | None:
-        """Why the candidate is refused for its roof type, or None: the pipeline's roof type is
-        kept, so no edit may turn level roof pitched or pitched roof level (heights may change)."""
-        if self.budget.roof_type != "keep" or current is None:
+    def _type_change(self, current: Mesh | None, candidate: Mesh, building: dict) -> str | None:
+        """Why the candidate is refused for its roof type, or None. An edit that turns level roof
+        pitched or pitched roof level needs strong evidence in the DSM: the height error over
+        that part must at least halve ("evidence"), or it is never kept ("keep")."""
+        mode = self.budget.roof_type
+        if mode not in ("keep", "evidence") or current is None:
             return None
         share = roof_type_change(current, candidate)
         if share <= self.budget.roof_type_share:
             return None
-        return (f"it turns {100 * share:.0f} % of the roof from level to pitched or from pitched to level; "
-                "the roof type of the mesh is kept, only heights and outlines may change")
+        what = f"it turns {100 * share:.0f} % of the roof from level to pitched or from pitched to level"
+        if mode == "keep":
+            return what + "; the roof type of the mesh is kept, only heights and outlines may change"
+        ev = roof_type_evidence(current, candidate, building)
+        if ev is None:
+            return what + ", and there are no DSM samples there to show that the roof is so"
+        if ev["after_m"] <= self.budget.roof_type_evidence * ev["before_m"]:
+            return None
+        return (what + f", and the DSM does not show that clearly: the mean height error there goes from "
+                f"{ev['before_m']:.2f} m (a level surface taken at its best height) to {ev['after_m']:.2f} m, "
+                f"it would have to fall to {self.budget.roof_type_evidence * ev['before_m']:.2f} m or less")
 
     @staticmethod
     def _pipeline_mesh(building: dict) -> Mesh | None:

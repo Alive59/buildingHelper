@@ -195,9 +195,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--rebuilds", type=int,
                    help=f"repair loop: rebuild_full tries per building once no region is left "
                         f"(default {RepairBudget.max_rebuilds}; 0 stops with the current mesh instead)")
-    p.add_argument("--roof-type", choices=["keep", "free"], default=RepairBudget.roof_type,
-                   help="repair loop: keep undoes an edit that turns level roof pitched or pitched roof level "
-                        "(default); free lets the scores decide")
+    p.add_argument("--roof-type", choices=["evidence", "keep", "free"], default=RepairBudget.roof_type,
+                   help="repair loop, an edit that turns level roof pitched or pitched roof level: evidence keeps it "
+                        "only if the height error over that part at least halves (default); keep always undoes it; "
+                        "free lets the scores decide")
     p.add_argument("--dsm-tolerance", type=float, default=0.0,
                    help="repair loop: height difference to the DSM that q_fitH leaves uncharged, metres")
     p.add_argument("--dsm-offset", choices=["fit", "none"], default="fit",

@@ -26,8 +26,12 @@ class RepairBudget:
     max_minutes: float = 15.0
     max_tries_per_region: int = 2   # tries that were rejected or rolled back before a region is set aside
     max_rebuilds: int = 2
-    roof_type: str = "keep"         # "keep": an edit may not turn level roof pitched or pitched roof level; "free": it may
-    roof_type_share: float = 0.02   # ...on more than this share of the roof
+    # An edit that turns level roof pitched or pitched roof level on more than `roof_type_share` of the roof:
+    # "evidence": kept only if the height error over that part at least halves (`roof_type_evidence`);
+    # "keep": always undone; "free": the scores alone decide.
+    roof_type: str = "evidence"
+    roof_type_share: float = 0.02
+    roof_type_evidence: float = 0.5
 
 
 @dataclass(frozen=True)

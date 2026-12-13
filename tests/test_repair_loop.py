@@ -230,10 +230,10 @@ def test_dismissed_region_is_not_raised_again_and_rebuild_must_beat_the_pipeline
     script = {"a": [act("dismiss", diagnosis="roof equipment"),
                     act("rebuild_full", geometry=spec("flat", 0, 12.0)),      # worse than the pipeline mesh
                     act("rebuild_full", geometry=spec("gable", 2.0))]}        # better
-    (kept_type, steps), = run(tmp_path / "keep", {"a": mesh}, script).values()
+    (kept_type, steps), = run(tmp_path / "keep", {"a": mesh}, script, roof_type="keep").values()
     assert [s["result"] for s in steps] == ["dismissed", "discarded", "discarded"]     # level to pitched: not while the type is kept
     assert kept_type["provenance"] == "pipeline"
-    (outcome, steps), = run(tmp_path / "free", {"a": mesh}, script, roof_type="free").values()
+    (outcome, steps), = run(tmp_path / "evidence", {"a": mesh}, script).values()      # the DSM is a clean gable: strong evidence
     assert [s["result"] for s in steps] == ["dismissed", "discarded", "kept"]
     assert steps[1]["region"] is None and "No region is open" in steps[1]["prompt"][1]["content"]
     assert outcome["dismissed"][0]["diagnosis"] == "roof equipment"
@@ -593,12 +593,26 @@ def test_an_edit_that_tilts_a_level_roof_is_rolled_back_and_refit_keeps_it_level
     flat = build(spec("flat", 0, 8.0), FP, 0.0)
     entry = lambda bid: {**building(bid), "dsm_samples": _block_on_a_level_roof(), "_stub_reference": DSM}
     script = {"a": [act("set_plane", "R1", pitch_deg=12.0, azimuth_deg=90.0, height_m=9.75), act("refit_plane", "R1")]}
-    (outcome, steps), = run(tmp_path, {"a": flat}, script, entry_of=entry, max_steps=2).values()
-    assert steps[0]["result"] == "rolled_back" and "from level to pitched" in steps[1]["prompt"][1]["content"]
-    assert steps[0]["intrinsic_after"]["subscores"]["q_fitH"] > steps[0]["intrinsic_before"]["subscores"]["q_fitH"]
-    assert steps[1]["result"] == "kept" and "only its height was fitted" in " ".join(steps[1]["notes"])
-    final = build_model(Mesh.read_obj(outcome["mesh_path"]), 0.0)
-    assert all(r.pitch_deg < 0.5 for r in final.roofs())
+    for mode in ("evidence", "keep"):
+        (outcome, steps), = run(tmp_path / mode, {"a": flat}, script, entry_of=entry, max_steps=2, roof_type=mode).values()
+        assert steps[0]["result"] == "rolled_back" and "from level to pitched" in steps[1]["prompt"][1]["content"]
+        assert ("does not show that clearly" in steps[1]["prompt"][1]["content"]) == (mode == "evidence")
+        assert steps[0]["intrinsic_after"]["subscores"]["q_fitH"] > steps[0]["intrinsic_before"]["subscores"]["q_fitH"]
+        assert steps[1]["result"] == "kept" and "only its height was fitted" in " ".join(steps[1]["notes"])
+        final = build_model(Mesh.read_obj(outcome["mesh_path"]), 0.0)
+        assert all(r.pitch_deg < 0.5 for r in final.roofs())
+
+
+def test_a_level_roof_turns_pitched_when_the_dsm_shows_the_slope_clearly(tmp_path):
+    from exception_agent.fit import roof_type_evidence
+    flat, shed = build(spec("flat", 0, 9.3), FP, 0.0), build(SHED, FP, 0.0)
+    sloping = [[x, y, shed.top_z_at(x, y)] for x, y, _ in DSM]
+    entry = lambda bid: {**building(bid), "dsm_samples": sloping, "_stub_reference": sloping}
+    ev = roof_type_evidence(flat, shed, entry("a"))
+    assert ev["after_m"] < 0.05 and ev["before_m"] > 0.4             # level at its best height is still far off
+    (outcome, steps), = run(tmp_path, {"a": flat}, {"a": [act("refit_plane", "R1")]}, entry_of=entry, max_steps=1).values()
+    assert steps[0]["result"] == "kept"
+    assert any(r.pitch_deg > 5 for r in build_model(Mesh.read_obj(outcome["mesh_path"]), 0.0).roofs())
 
 
 def test_with_roof_type_free_the_scores_alone_decide(tmp_path):
