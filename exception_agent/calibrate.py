@@ -16,7 +16,9 @@ from pathlib import Path
 from .analyze import md_table
 from .bmqi_score import ref_path
 from .config import GateThresholds
-from .fit import FitParams
+from dataclasses import replace
+
+from .fit import FitParams, fit_height, prefit_dsm, vertical_offset
 from .gate import make_gate
 from .intrinsic import IntrinsicScorer
 from .mesh import Mesh
@@ -24,6 +26,11 @@ from .repair_loop import RepairHarness
 
 COLS = ["case", "mesh", "faces", "index", "q_topo", "q_topoR", "q_fitP", "q_fitH", "q_semantic", "q_reg",
         "first_regime", "dsm_mean_m", "dsm_rmse_m", "uncovered_m2", "outside_m2", "gate_bmqi", "gate"]
+
+
+TOLERANCES = (0.0, 0.5, 1.0)
+OFFSET_COLS = (["case", "mesh", "offset_m", "rmse_raw_m", "rmse_fit_m"]
+               + [f"qH_{n}@{t:g}" for n in ("raw", "fit") for t in TOLERANCES])
 
 
 def rows_for(queue: Path, scorer: IntrinsicScorer, gate) -> list[dict]:
@@ -38,16 +45,25 @@ def rows_for(queue: Path, scorer: IntrinsicScorer, gate) -> list[dict]:
         for label, mesh in meshes:
             if mesh is None:
                 continue
-            r = scorer(mesh, b)
+            raw = b
+            b_fit, _ = prefit_dsm(mesh, raw, scorer.fit)
+            r = scorer(mesh, b_fit)
             h, p = r.data.get("q_fitH") or {}, r.data.get("q_fitP") or {}
             row = {"case": b["id"], "mesh": label, "faces": r.faces, "index": round(r.index, 3),
                    **{k: r.subscores.get(k) for k in COLS[4:10]},
                    "first_regime": (r.regime_order() or ["-"])[0], "dsm_mean_m": h.get("mean_m"),
                    "dsm_rmse_m": h.get("rmse_m"), "uncovered_m2": p.get("uncovered_m2"), "outside_m2": p.get("outside_m2")}
             if label == "pipeline" and gate is not None:
-                report = gate.evaluate(mesh, b)
+                report = gate.evaluate(mesh, raw)
                 score = next((c.value for c in report.checks if c.name == gate.score_name), None)
                 row.update(gate_bmqi=score, gate="pass" if report.passed else "fail")
+            off, info = vertical_offset(mesh, raw, scorer.fit)
+            row.update(offset_m=info.get("offset_m"), rmse_raw_m=info.get("rmse_before_m"),
+                       rmse_fit_m=info.get("rmse_after_m"))
+            for name, bb in (("raw", raw), ("fit", prefit_dsm(mesh, raw, replace(scorer.fit, dsm_offset="fit"))[0])):
+                for tol in TOLERANCES:
+                    q, _ = fit_height(mesh, bb, replace(scorer.fit, dsm_tolerance_m=tol))
+                    row[f"qH_{name}@{tol:g}"] = None if q is None else round(q, 3)
             rows.append(row)
     return rows
 
@@ -56,13 +72,18 @@ def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="exception_agent.calibrate", description=__doc__.splitlines()[0])
     p.add_argument("queue", type=Path)
     p.add_argument("--dsm-tolerance", type=float, default=FitParams().dsm_tolerance_m)
+    p.add_argument("--dsm-offset", choices=["fit", "none"], default=FitParams().dsm_offset,
+                   help="fit: remove one vertical offset per mesh before q_fitH (default)")
     p.add_argument("--no-gate", action="store_true", help="skip BMQI against the GT")
     p.add_argument("--json", type=Path, help="also write the rows as JSON")
     a = p.parse_args(argv)
-    scorer = IntrinsicScorer(GateThresholds(), FitParams(dsm_tolerance_m=a.dsm_tolerance))
+    scorer = IntrinsicScorer(GateThresholds(), FitParams(dsm_tolerance_m=a.dsm_tolerance, dsm_offset=a.dsm_offset))
     rows = rows_for(a.queue, scorer, None if a.no_gate else make_gate("bmqi"))
-    print(f"sub-score mode: {scorer.mode}; DSM tolerance {a.dsm_tolerance:g} m; pass mark {GateThresholds().intrinsic_min:g}\n")
+    print(f"sub-score mode: {scorer.mode}; DSM tolerance {a.dsm_tolerance:g} m; DSM offset {a.dsm_offset}; pass mark {GateThresholds().intrinsic_min:g}\n")
     print(md_table(rows, COLS, 40))
+    print("\nVertical offset pre-fit: offset_m = median(mesh top - DSM); RMSE before and after removing it; "
+          "q_fitH without (raw) and with (fit) the pre-fit at tolerance 0, 0.5 and 1.0 m. Each mesh gets its own offset here.\n")
+    print(md_table(rows, OFFSET_COLS, 40))
     if a.json:
         a.json.write_text(json.dumps(rows, indent=1))
 

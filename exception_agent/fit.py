@@ -16,8 +16,13 @@ reference, so they sit on the same scale, q = (1 - d) / (1 + d) with d a defect 
                  DSM tolerance / height of the building in the DSM (98th percentile)
            A sample counts where the top face above it faces up; a face seen from behind
            (the floor through a hole, an inverted roof) is a topology defect, not a height.
-           A difference up to `dsm_tolerance_m` costs nothing: a measured DSM carries noise,
-           roof equipment and a ground estimate. Samples the mesh does not cover are left to
+           Before that, one vertical offset per building is removed (prefit_dsm): the DSM is
+           a height above a ground estimate, the mesh stands on its own base, and a constant
+           between the two is the terrain, not the roof. The repair loop fits it once, on the
+           starting mesh, and keeps it for every later step, so all candidates of a building
+           are scored against the same heights.
+           A difference up to `dsm_tolerance_m` costs nothing: a measured DSM carries noise
+           and roof equipment. Samples the mesh does not cover are left to
            q_fitP, as BMQI leaves missing roof to q_position.
 
 Both are computed from inputs the LLM also sees. With predicted inputs they reward copying
@@ -36,6 +41,8 @@ class FitParams:
     dsm_tolerance_m: float = 1.0   # height difference a DSM sample may have at no cost
     min_part_m2: float = 0.05      # outline parts below this area are rounding, not defects
     boundary_step_m: float = 0.25  # spacing of the points the boundary distance is measured at
+    dsm_offset: str = "fit"        # "fit": remove one vertical offset per building first; "none": use the DSM as given
+    min_offset_samples: int = 20   # fewer covered samples than this (or than a tenth of all): no offset is fitted
 
 
 def score_from_defect(d: float) -> float:
@@ -100,6 +107,42 @@ def dsm_residuals(mesh: Mesh, building: dict) -> dict | None:
             "diff": top - samples[:, 2], "covered": covered}
 
 
+def vertical_offset(mesh: Mesh, building: dict, params: "FitParams") -> tuple[float, dict]:
+    """One vertical offset between a mesh and the DSM of its building: the median of
+    (mesh top - DSM) over the samples the mesh covers. The DSM is a height above a ground
+    estimate and the mesh stands on its own base, so the two can differ by a constant (the
+    terrain offset) that is no roof defect. 0 when too few samples are covered to tell."""
+    res = dsm_residuals(mesh, building)
+    if res is None:
+        return 0.0, {"offset_m": 0.0, "reason": "no DSM samples"}
+    diff = res["diff"][res["covered"]]
+    need = max(params.min_offset_samples, len(res["covered"]) // 10)
+    if len(diff) < need:
+        return 0.0, {"offset_m": 0.0, "covered": int(len(diff)), "reason": f"fewer than {need} covered samples"}
+    off = float(np.median(diff))
+    rest = diff - off
+    return off, {"offset_m": round(off, 3), "covered": int(len(diff)),
+                 "rmse_before_m": round(float(np.sqrt((diff ** 2).mean())), 3),
+                 "rmse_after_m": round(float(np.sqrt((rest ** 2).mean())), 3)}
+
+
+def prefit_dsm(mesh: Mesh | None, building: dict, params: "FitParams") -> tuple[dict, dict]:
+    """The building with its DSM moved into the frame of `mesh`: every DSM height (and
+    height_m) shifted by the vertical offset. Everything after this, the fit score, the
+    localizer, refit_plane and the prompt, then reads the same shifted heights. The entry
+    itself is not changed. With params.dsm_offset "none", or no mesh, nothing moves."""
+    if mesh is None or params.dsm_offset != "fit" or "dsm_offset_m" in building:
+        return building, {"offset_m": float(building.get("dsm_offset_m", 0.0)), "reason": "not fitted"}
+    off, info = vertical_offset(mesh, building, params)
+    out = dict(building)
+    out["dsm_offset_m"] = round(off, 3)
+    if off:
+        out["dsm_samples"] = [[s[0], s[1], s[2] + off] for s in building.get("dsm_samples") or []]
+        if isinstance(building.get("height_m"), (int, float)):
+            out["height_m"] = round(building["height_m"] + off, 2)
+    return out, info
+
+
 def building_height(building: dict) -> float:
     """Height of the building in its DSM: 98th percentile above the ground, at least 1 m."""
     z = np.asarray([s[2] for s in building.get("dsm_samples") or []], dtype=float) - building["ground_z"]
@@ -112,7 +155,7 @@ def fit_height(mesh: Mesh, building: dict, params: FitParams = FitParams()) -> t
         return None, {"reason": "no DSM samples"}
     diff = res["diff"][res["covered"]]
     data = {"samples": int(len(res["covered"])), "covered": int(res["covered"].sum()),
-            "tolerance_m": params.dsm_tolerance_m, "height_m": round(building_height(building), 2)}
+            "tolerance_m": params.dsm_tolerance_m, "offset_m": float(building.get("dsm_offset_m", 0.0)), "height_m": round(building_height(building), 2)}
     if not len(diff):
         return None, {**data, "reason": "no roof face above any DSM sample"}
     excess = np.maximum(np.abs(diff) - params.dsm_tolerance_m, 0.0)

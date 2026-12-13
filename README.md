@@ -105,6 +105,9 @@ for a queue). Per building:
 2. Score it without the GT: BMQI's intrinsic sub-scores `q_topo`, `q_topoR`, `q_semantic`, `q_reg`,
    the fit to the inputs `q_fitP` (plan outline vs footprint) and `q_fitH` (top surface vs DSM samples,
    beyond `--dsm-tolerance`, default 1.0 m), and `q_faces` (face limit). The index is their soft minimum.
+   Before the DSM is used, one vertical offset per building is removed (`--dsm-offset fit`, default):
+   the median of pipeline mesh top minus DSM, fitted once and kept for every step, so a terrain offset
+   between the DSM and the mesh is not taken for a roof defect. `--dsm-offset none` uses the DSM as given.
 3. The lowest failing sub-score picks the regime: topology, position, geometry, walls, regularity, face
    budget. A sub-score fails below `intrinsic_min = 0.8`; `q_topo` and `q_faces` fail below 1.
 4. The localizer of that regime lists concrete defects (hole, crack, open run, over-shared edges,
@@ -126,8 +129,10 @@ python -m exception_agent.calibrate <queue_dir>
 ```
 
 prints, without the LLM, the GT-free sub-scores of the pipeline mesh and of the GT mesh of every case,
-the first regime, the DSM and footprint residuals, and the gate BMQI of the pipeline mesh. Use it to
-check the pass mark and the DSM tolerance on a new case set.
+the first regime, the DSM and footprint residuals, and the gate BMQI of the pipeline mesh. A second
+table gives the vertical offset of each mesh to the DSM, the RMSE before and after removing it, and
+`q_fitH` without and with the pre-fit at tolerance 0, 0.5 and 1.0 m. Use it to check the pass mark and
+the DSM tolerance on a new case set.
 
 `analyze` shows for a repair run, per case: provenance (`pipeline`, `agent_local`, `agent_rebuild`),
 edits kept / rolled back / dismissed, the index at start and end, the sub-scores still failing and the

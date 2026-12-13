@@ -7,7 +7,7 @@ import pytest
 
 from exception_agent.builder import build
 from exception_agent.config import GateThresholds, RepairBudget
-from exception_agent.fit import fit_height, fit_position, soft_min
+from exception_agent.fit import FitParams, fit_height, fit_position, prefit_dsm, soft_min, vertical_offset
 from exception_agent.gate import make_gate
 from exception_agent.intrinsic import IntrinsicScorer
 from exception_agent.llm import StubLLM
@@ -48,17 +48,19 @@ def holed():
     return Mesh(list(GABLE.vertices), GABLE.faces[:-2])     # one roof plane gone
 
 
-def run(tmp_path, meshes: dict, script: dict, **budget):
+def run(tmp_path, meshes: dict, script: dict, fit=FitParams(dsm_offset="none"), entry_of=None, **budget):
+    """The loop tests use the DSM as given: a roof 3 m too high everywhere is their geometry defect,
+    and the vertical pre-fit would take it for the terrain offset. The pre-fit has its own tests."""
     queue = tmp_path / "queue"
     (queue / "files").mkdir(parents=True)
     for bid, mesh in meshes.items():
-        entry = building(bid)
+        entry = (entry_of or building)(bid)
         if mesh is not None:
             mesh.write_obj(queue / "files" / f"{bid}.obj")
             entry["attempts"] = [{"route": "AR", "mesh_path": f"files/{bid}.obj"}]
         (queue / f"{bid}.json").write_text(json.dumps(entry))
     out = tmp_path / "out"
-    RepairHarness(StubLLM(script), make_gate("stub"), out, RepairBudget(**budget)).run_queue(queue)
+    RepairHarness(StubLLM(script), make_gate("stub"), out, RepairBudget(**budget), fit=fit).run_queue(queue)
     read = lambda bid: (json.loads((out / bid / "outcome.json").read_text()),
                         [json.loads(l) for l in (out / bid / "steps.jsonl").read_text().splitlines()]
                         if (out / bid / "steps.jsonl").is_file() else [])
@@ -294,3 +296,47 @@ def test_topology_passes_only_when_exactly_closed():
     assert report.regime_order()[0] == "topology"
     report.subscores["q_topo"] = 1.0
     assert report.passed
+
+
+# --- vertical offset pre-fit -----------------------------------------------------------------
+
+def lifted(bid="b", lift=2.5, dsm=DSM):
+    """The same building with a DSM that sits `lift` metres higher: a terrain offset."""
+    return {**building(bid), "dsm_samples": [[x, y, z + lift] for x, y, z in dsm], "height_m": 9.5}
+
+
+def test_prefit_removes_a_constant_offset_and_leaves_the_entry_alone():
+    b = lifted()
+    assert fit_height(GABLE, b)[0] < 0.8                      # the DSM as given: 2.5 m off everywhere
+    off, info = vertical_offset(GABLE, b, FitParams())
+    assert off == pytest.approx(-2.5) and info["rmse_before_m"] == pytest.approx(2.5) and info["rmse_after_m"] < 1e-6
+    fitted, _ = prefit_dsm(GABLE, b, FitParams())
+    q, data = fit_height(GABLE, fitted)
+    assert q == pytest.approx(1.0) and data["offset_m"] == pytest.approx(-2.5)
+    assert fitted["height_m"] == pytest.approx(7.0) and b["dsm_samples"][0][2] == DSM[0][2] + 2.5
+    assert prefit_dsm(GABLE, b, FitParams(dsm_offset="none"))[0] is b
+    assert prefit_dsm(GABLE, fitted, FitParams())[0] is fitted  # fitted once, then kept
+
+
+def test_prefit_needs_enough_covered_samples():
+    b = {**building(), "dsm_samples": [[x, y, z + 2.5] for x, y, z in DSM[:5]]}
+    assert vertical_offset(GABLE, b, FitParams())[0] == 0.0
+
+
+def test_loop_fits_the_offset_once_on_the_pipeline_mesh(tmp_path):
+    (outcome, steps), = run(tmp_path, {"a": GABLE}, {}, fit=FitParams(), entry_of=lifted).values()
+    assert outcome["steps"] == 0 and outcome["dsm_offset_m"] == pytest.approx(-2.5)
+    assert outcome["intrinsic_start"]["subscores"]["q_fitH"] == pytest.approx(1.0)
+    (outcome, steps), = run(tmp_path / "raw", {"a": GABLE}, {"a": [act("give_up", diagnosis="d")]},
+                            entry_of=lifted).values()
+    assert steps[0]["regime"] == "geometry" and outcome["dsm_offset_m"] == 0.0
+
+
+def test_a_wrong_roof_shape_still_fails_after_the_prefit(tmp_path):
+    steep = build(spec("gable", 6.0), FP, 0.0)
+    dsm = [[x, y, steep.top_z_at(x, y)] for x, y, _ in DSM]
+    flat = build(spec("flat", 0, 5.0), FP, 0.0)
+    (outcome, steps), = run(tmp_path, {"a": flat}, {"a": [act("give_up", diagnosis="d")]}, fit=FitParams(),
+                            entry_of=lambda bid: lifted(bid, 2.5, dsm)).values()
+    assert steps[0]["regime"] == "geometry" and outcome["dsm_offset_m"] < -2.5
+    assert "already shifted by" in steps[0]["prompt"][1]["content"]

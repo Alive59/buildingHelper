@@ -23,7 +23,7 @@ from pathlib import Path
 from .actions import RejectedOutput
 from .builder import BuildError, build
 from .config import Limits, RepairBudget
-from .fit import FitParams
+from .fit import FitParams, prefit_dsm
 from .gate import Gate
 from .harness import Harness
 from .intrinsic import REGIME_OF, IntrinsicReport, IntrinsicScorer
@@ -81,6 +81,9 @@ class RepairHarness(Harness):
 
         ground = building["ground_z"]
         current = self._pipeline_mesh(building)
+        # One vertical offset between the DSM and the starting mesh, fitted once and kept: the
+        # score, the localizer, refit_plane and the prompt all read the shifted heights.
+        building, _ = prefit_dsm(current, building, self.fit)
         report = self.scorer(current, building) if current else None
         pipeline_report = report
         provenance = "pipeline" if current else "none"
@@ -288,6 +291,9 @@ class RepairHarness(Harness):
             f"Footprint bounding box: x {min(p[0] for p in fp):.1f} to {max(p[0] for p in fp):.1f}, "
             f"y {min(p[1] for p in fp):.1f} to {max(p[1] for p in fp):.1f} (metres, +x east, +y north)",
             f"{building.get('dsm_label', 'DSM')}: {dsm_summary(building)}",
+            *([f"The DSM heights here are already shifted by {building['dsm_offset_m']:+.2f} m: one constant "
+               "vertical offset between the DSM and the starting mesh (terrain), removed once for this building."]
+              if building.get("dsm_offset_m") else []),
             (f"Building height: {height:g} m above ground (source: {building.get('height_source', 'unknown')})"
              if height is not None else "Building height: not given"),
             "Images attached below: " + ("; ".join(attached) or "none"),
@@ -330,7 +336,7 @@ class RepairHarness(Harness):
                   "intrinsic_end": report.to_dict() if report else None,
                   "step_results": dict(counts), "dismissed": list(dismissed.values()),
                   "localizer_errors": [e for e in self.localizer_errors if e.startswith(f"{building.get('id')}: ")],
-                  "set_aside": list(set_aside.values())}
+                  "set_aside": list(set_aside.values()), "dsm_offset_m": building.get("dsm_offset_m", 0.0)}
         if current is None:
             result.update(outcome="human_review", summary="no mesh: the pipeline gave none and no rebuild was kept")
         else:

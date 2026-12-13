@@ -146,8 +146,8 @@ def run(a: argparse.Namespace) -> Path:
     if repair:
         from .fit import FitParams
         from .repair_loop import RepairHarness
-        fit = FitParams(dsm_tolerance_m=a.dsm_tolerance)
-        info["fit"] = {"dsm_tolerance_m": fit.dsm_tolerance_m, "intrinsic_min": gate.thresholds.intrinsic_min}
+        fit = FitParams(dsm_tolerance_m=a.dsm_tolerance, dsm_offset=a.dsm_offset)
+        info["fit"] = {"dsm_tolerance_m": fit.dsm_tolerance_m, "dsm_offset": fit.dsm_offset, "intrinsic_min": gate.thresholds.intrinsic_min}
         harness = RepairHarness(llm, gate, a.out, budget, fit=fit)
         info["intrinsic_mode"] = harness.scorer.mode
     else:
@@ -191,6 +191,9 @@ def parser() -> argparse.ArgumentParser:
                    help=f"default {RepairBudget.max_minutes:g} (repair) or {Budget.max_minutes:g} (legacy)")
     p.add_argument("--dsm-tolerance", type=float, default=1.0,
                    help="repair loop: height difference to the DSM that q_fitH leaves uncharged, metres")
+    p.add_argument("--dsm-offset", choices=["fit", "none"], default="fit",
+                   help="repair loop: fit removes one vertical offset between the DSM and the pipeline mesh "
+                        "per building before the DSM is used; none uses the DSM as given")
     p.add_argument("--scorer", choices=SCORERS, default="bmqi",
                    help="gate score: stub placeholder, bmqi (vs hidden GT mesh) or bmqi-noref")
     p.add_argument("--score-min", type=float, help="override the score threshold")
