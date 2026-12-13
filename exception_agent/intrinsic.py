@@ -160,8 +160,7 @@ class IntrinsicScorer:
             counts = structure_defects(mesh)
             data["q_topo"] = counts
             if sum(counts.values()):
-                share = sum(counts.values()) / max(1.5 * n, 1.0)          # a closed triangle mesh has 1.5 edges a face
-                subs["q_topo"] = min(subs.get("q_topo", 1.0), score_from_defect(min(share, 1.0)), 0.9999)
+                subs["q_topo"] = min(subs.get("q_topo", 1.0), 0.9999)     # never exactly 1; BMQI's value otherwise
         subs["q_faces"] = 1.0 if n <= th.max_faces else th.max_faces / n
         subs = {k: round(float(v), 4) for k, v in subs.items()}
         return IntrinsicReport(subs, soft_min(subs.values()), n, th.max_faces, th.intrinsic_min, self.mode, data)
