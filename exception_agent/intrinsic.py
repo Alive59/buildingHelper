@@ -8,7 +8,7 @@ The repair loop is steered by these alone; nothing here reads the reference mesh
                                 edge with more than two faces or two faces wound against
                                 each other, which is what the final gate counts)
   position    q_fitP            mesh against the footprint (fit.py)
-  geometry    q_fitH            roof against the DSM (fit.py)
+  geometry    q_fitH, q_fitS    roof heights and roof slopes against the DSM (fit.py)
   walls       q_semantic        BMQI: wall lean
   regularity  q_reg             BMQI: sliver and degenerate faces
   face budget q_faces           1 at or under the face limit, limit / faces above it
@@ -29,10 +29,11 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .config import GateThresholds
-from .fit import FitParams, fit_height, fit_position, score_from_defect, soft_min
+from .fit import FitParams, fit_height, fit_position, fit_slope, score_from_defect, soft_min
 from .mesh import Mesh
 
 REGIME_OF = {"q_topo": "topology", "q_topoR": "topology", "q_fitP": "position", "q_fitH": "geometry",
+             "q_fitS": "geometry",
              "q_semantic": "walls", "q_reg": "regularity", "q_faces": "face budget"}
 EXACT = ("q_topo", "q_faces")   # sub-scores that pass only at exactly 1
 MEANING = {
@@ -40,6 +41,7 @@ MEANING = {
     "q_topoR": "roof topology seen from above: no inverted, doubled or crossing roof faces",
     "q_fitP": "position: the plan outline of the mesh against the footprint",
     "q_fitH": "geometry: roof heights against the DSM",
+    "q_fitS": "geometry: roof slopes against the DSM (level where the DSM is level, pitched where it is pitched)",
     "q_semantic": "walls are vertical",
     "q_reg": "no sliver or degenerate faces",
     "q_faces": "face count within the limit",
@@ -151,6 +153,9 @@ class IntrinsicScorer:
             height, data["q_fitH"] = fit_height(mesh, building, self.fit)
             if height is not None:
                 subs["q_fitH"] = height
+            slope, data["q_fitS"] = fit_slope(mesh, building, self.fit)
+            if slope is not None:
+                subs["q_fitS"] = slope
         n = len(mesh.faces)
         if n:
             # The final gate takes no open edge, no edge with more than two faces and no two

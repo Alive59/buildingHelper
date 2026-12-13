@@ -19,8 +19,8 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .config import GateThresholds
-from .fit import FitParams, dsm_residuals, fit_position, outline_parts
-from .surfaces import SurfaceModel, _sid_key, touched_surfaces
+from .fit import FitParams, dsm_local_slopes, dsm_residuals, fit_position, outline_parts, pitchedness
+from .surfaces import SurfaceModel, _azimuth, _sid_key, touched_surfaces
 
 CRACK_M = 0.10            # a hole narrower than this (mean width) is reported as a crack
 WALL_LEAN_LIMIT = 0.025   # BMQI's limit: tangent of the lean q_semantic leaves uncharged
@@ -342,6 +342,7 @@ def localize_position(model: SurfaceModel, building: dict, th: GateThresholds, f
 
 MIN_ERROR_SHARE = 0.05    # a roof surface with less than this share of the roof's height error is not a region
 MIN_ROOF_ERROR_M = 0.3    # nor is one whose mean error is below this (DSM noise)
+SLOPE_DEFECT = 0.2        # a roof surface whose pitchedness differs from the DSM's by more than this is a region
 ONE_PLANE_RMS_M = 0.5     # samples that leave more than this around their best plane are not one plane
 
 
@@ -373,7 +374,89 @@ def roof_fit_table(model: SurfaceModel, building: dict, fit: FitParams) -> dict[
     return table
 
 
+def roof_slope_table(model: SurfaceModel, building: dict, fit: FitParams) -> dict[str, dict]:
+    """Per roof surface: its slope and the slope of the DSM around the samples under it (the
+    middle of the local slopes, so steps and roof equipment do not count)."""
+    res = dsm_residuals(model.mesh, building)
+    local = dsm_local_slopes(building, fit)
+    if res is None or local is None:
+        return {}
+    face_sid = np.array([model.face_surface[f] if f >= 0 else None for f in res["face"]], dtype=object)
+    ok = res["covered"] & np.isfinite(local[:, 0])
+    table = {}
+    for s in model.roofs():
+        pick = ok & (face_sid == s.id)
+        n = int(pick.sum())
+        if n < MIN_ROOF_SAMPLES:
+            continue
+        mags = np.hypot(local[pick, 0], local[pick, 1])
+        dsm = float(np.median(mags))
+        mesh = math.tan(math.radians(min(s.pitch_deg, 89.0)))
+        gx, gy = float(np.median(local[pick, 0])), float(np.median(local[pick, 1]))
+        deg = lambda v: math.degrees(math.atan(v))
+        table[s.id] = {"n": n, "mesh_deg": s.pitch_deg, "dsm_deg": deg(dsm), "low_deg": deg(float(np.percentile(mags, 25))),
+                       "high_deg": deg(float(np.percentile(mags, 75))),
+                       "rises_toward": _azimuth(gx, gy) if math.hypot(gx, gy) > fit.slope_tolerance else None,
+                       "dsm_height": float(np.median(res["dsm"][pick])) - model.ground_z,
+                       "defect": abs(pitchedness(mesh, fit.slope_tolerance) - pitchedness(dsm, fit.slope_tolerance))}
+    return table
+
+
+def _roof_edges(model: SurfaceModel, sid: str) -> list:
+    feats = [f for f in model.features.values()
+             if sid in f.surfaces and f.kind in ("ridge", "hip", "valley", "eave", "step_base")]
+    return sorted(feats, key=lambda f: -f.length)
+
+
+def localize_slope(model: SurfaceModel, building: dict, fit: FitParams, table: dict) -> list[Region]:
+    total = sum(r["n"] for r in table.values())
+    out = []
+    for sid, r in table.items():
+        if r["defect"] <= SLOPE_DEFECT or r["n"] < MIN_ERROR_SHARE * total:
+            continue
+        s = model.surfaces[sid]
+        level = r["dsm_deg"] <= math.degrees(math.atan(fit.slope_tolerance))
+        title = (f"{sid}: roof surface pitched {r['mesh_deg']:.1f} deg where the DSM is level" if level else
+                 f"{sid}: roof surface at {r['mesh_deg']:.1f} deg where the DSM slopes {r['dsm_deg']:.0f} deg")
+        lines = [model.describe_surface(sid),
+                 f"{r['n']} DSM samples under it. Around each sample the DSM slopes {r['dsm_deg']:.1f} deg in the middle "
+                 f"(half of the samples between {r['low_deg']:.1f} and {r['high_deg']:.1f} deg)"
+                 + (f", rising toward {r['rises_toward']:.0f} deg" if r["rises_toward"] is not None else "")
+                 + f"; the surface has {r['mesh_deg']:.1f} deg. A step or roof equipment under the surface is not a slope: "
+                 "it does not show in these local slopes, but it tilts a plane fitted through all samples.",
+                 f"Middle DSM height under it: {r['dsm_height']:.2f} m above ground."]
+        feats = _roof_edges(model, sid)
+        if feats:
+            lines.append("Its edges:")
+            lines += ["  " + model.describe_feature(f.id) for f in feats[:8]]
+        out.append(Region(
+            key=_key("roof_slope", s.centroid), regime="geometry", kind="roof_slope_off_dsm", severity=r["n"] * r["defect"],
+            title=title, lines=lines,
+            targets=[sid] + [f.id for f in feats[:8]] + [n for n in s.neighbors if n.startswith("R")],
+            actions=["set_plane", "refit_plane", "set_edge_height"], faces=s.faces,
+            edges=[e for f in feats[:8] for e in _ring_edges(f.vertices, f.closed)],
+            labels={sid: s.centroid, **{f.id: tuple(model.V[f.vertices].mean(axis=0)) for f in feats[:4]}},
+            bbox=_bbox(model.V[s.vertices])))
+    return sorted(out, key=lambda r: -r.severity)
+
+
 def localize_geometry(model: SurfaceModel, building: dict, th: GateThresholds, fit: FitParams) -> list[Region]:
+    slopes = roof_slope_table(model, building, fit)
+    slope_regions = localize_slope(model, building, fit, slopes)
+    seen = sum(r["n"] for r in slopes.values())
+    # The slope regions come first while the slope score itself fails (its defect above 1/9).
+    slope_first = seen > 0 and sum(r["n"] * r["defect"] for r in slopes.values()) / seen > 1.0 / 9.0
+    height_regions = _localize_height(model, building, th, fit, slopes)
+    # One region per roof surface: where a surface is off in height too, its height region says both.
+    both = {r.targets[0] for r in height_regions}
+    regions = height_regions + [r for r in slope_regions if r.targets[0] not in both]
+    if slope_first:
+        weight = lambda r: slopes[r.targets[0]]["n"] * slopes[r.targets[0]]["defect"] if r.targets[0] in slopes else 0.0
+        regions.sort(key=lambda r: -weight(r))          # stable: equal weights keep the height order
+    return regions
+
+
+def _localize_height(model: SurfaceModel, building: dict, th: GateThresholds, fit: FitParams, slopes: dict) -> list[Region]:
     table = roof_fit_table(model, building, fit)
     total = sum(r["excess_sq"] for r in table.values())
     out = []
@@ -391,9 +474,14 @@ def localize_geometry(model: SurfaceModel, building: dict, th: GateThresholds, f
                          f"{r['dsm_mean']:.2f} m, and leaves {r['best_rms']:.2f} m RMS"
                          + (": one plane does not explain them (two slopes or two levels under one surface, or roof equipment)."
                             if r["best_rms"] > max(fit.dsm_tolerance_m, ONE_PLANE_RMS_M) else "."))
-        feats = [f for f in model.features.values()
-                 if sid in f.surfaces and f.kind in ("ridge", "hip", "valley", "eave", "step_base")]
-        feats.sort(key=lambda f: -f.length)
+        if sid in slopes:
+            sl = slopes[sid]
+            if sl["defect"] > SLOPE_DEFECT:
+                lines.append("Its slope is off too: a roof surface must be level where the DSM under it is level "
+                             "and pitched where it slopes.")
+            lines.append(f"Around each sample the DSM slopes {sl['dsm_deg']:.1f} deg in the middle (steps and roof equipment "
+                         f"left out); the surface has {sl['mesh_deg']:.1f} deg.")
+        feats = _roof_edges(model, sid)
         if feats:
             lines.append("Its edges:")
             lines += ["  " + model.describe_feature(f.id) for f in feats[:8]]
