@@ -133,7 +133,8 @@ for a queue). Per building:
    `max_tries_per_region` edits (2).
 7. `rebuild_full` is offered only when no region is left and a sub-score still fails; it is kept only
    if it beats both the pipeline mesh and the current mesh (at most `max_rebuilds`, 2; `--rebuilds 0`
-   stops with the current mesh instead), and only if no sub-score is below the pipeline mesh's.
+   stops with the current mesh instead), and only if no sub-score is below the pipeline mesh's or the
+   current mesh's.
 8. The final mesh goes once to the gate (faces, watertight, manifold, BMQI vs GT). The LLM never sees
    the gate or any GT-based number; the result is in `outcome.json` under `final_gate`.
 

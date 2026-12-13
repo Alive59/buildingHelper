@@ -198,11 +198,12 @@ class RepairHarness(Harness):
                 bar = max(report.index if report else -1.0, pipeline_report.index if pipeline_report else -1.0)
                 # Last resort, and it must beat the pipeline mesh in every respect the scores see:
                 # a higher index, and no sub-score below the pipeline mesh's.
-                lower = [k for k, v in after.subscores.items()
-                         if pipeline_report and v < pipeline_report.subscores.get(k, 0.0) - GAIN]
+                # ... nor below the current mesh's: a flat box that trades the roof the edits
+                # reached for a perfect plan outline is not an improvement.
+                lower = _below(after, pipeline_report, report)
                 keep = after.index > bar + EPS and not lower
                 verdict = "KEPT" if keep else (
-                    f"DISCARDED: {', '.join(lower)} is below the pipeline mesh's" if lower else
+                    f"DISCARDED: {', '.join(lower)} is below the pipeline mesh's or the current mesh's" if lower else
                     f"DISCARDED: it does not score above the pipeline mesh ({pipeline_report.index:.3f})"
                     if pipeline_report else "DISCARDED")
                 log["result"] = "kept" if keep else "discarded"
@@ -417,6 +418,12 @@ def defect_count(model: SurfaceModel) -> int:
 
 def _structure(report: IntrinsicReport) -> int:
     return sum((report.data.get("q_topo") or {}).values())
+
+
+def _below(after, *others) -> list[str]:
+    """Sub-scores of a rebuilt mesh that are lower than the same sub-score of any of the other meshes."""
+    return [k for k, v in after.subscores.items()
+            if any(o is not None and v < o.subscores.get(k, 0.0) - GAIN for o in others)]
 
 
 def _no_gain(before: IntrinsicReport, after: IntrinsicReport, model: SurfaceModel, model_after: SurfaceModel,

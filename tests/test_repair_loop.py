@@ -521,3 +521,14 @@ def test_only_a_topology_edit_may_take_the_mesh_over_the_face_limit():
     after.faces = 270
     assert "over the limit of 256" in _no_gain(before, after, whole, whole, "position")
     assert _no_gain(before, after, whole, whole, "topology") is None
+
+
+def test_a_rebuild_may_not_score_below_the_pipeline_mesh_or_the_current_mesh_on_any_sub_score():
+    from types import SimpleNamespace as NS
+    from exception_agent.repair_loop import _below
+    pipeline = NS(subscores={"q_fitP": 0.60, "q_fitH": 0.41, "q_semantic": 0.90})
+    current = NS(subscores={"q_fitP": 0.85, "q_fitH": 0.70, "q_semantic": 0.90})
+    flat_box = NS(subscores={"q_fitP": 1.00, "q_fitH": 0.55, "q_semantic": 1.00})
+    assert _below(flat_box, pipeline) == []                    # the old rule let this one through
+    assert _below(flat_box, pipeline, current) == ["q_fitH"]
+    assert _below(flat_box, None, current) == ["q_fitH"] and _below(flat_box, None, None) == []
