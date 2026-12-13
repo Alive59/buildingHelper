@@ -371,6 +371,36 @@ def test_an_edit_is_kept_only_when_it_gains_something():
     assert _no_gain(_report(), _report(q_fitP=0.75, q_faces=0.95), whole, whole) is None   # a clear gain outweighs it
 
 
+def test_a_gain_in_a_term_of_q_fitP_is_kept_only_when_it_outweighs_what_other_scores_lose():
+    from exception_agent.repair_loop import _no_gain
+    whole = build_model(GABLE, 0.0)
+
+    def rep(q_area, **subs):
+        r = _report(**subs)
+        r.data["q_fitP"] = {"q_area": q_area, "q_boundary": 0.6}
+        return r
+    assert _no_gain(rep(0.70), rep(0.75), whole, whole) is None
+    assert _no_gain(rep(0.70), rep(0.75, q_fitH=0.88), whole, whole) is None        # +0.05 against -0.02
+    why = _no_gain(rep(0.70), rep(0.703, q_semantic=0.895), whole, whole)           # +0.003 against -0.005
+    assert "q_semantic fell" in why and "closer to the footprint" in why
+    assert "no closer to the footprint" in _no_gain(rep(0.70), rep(0.7004), whole, whole)
+
+
+def test_the_farthest_position_piece_comes_first_when_the_distance_holds_the_score():
+    from exception_agent.fit import fit_position
+    from exception_agent.localize import localize
+    # a 10 x 8 box whose plan has a long thin overhang (far, small) and a wide shallow one (near, large)
+    fp = [[0, 0], [10, 0], [10, 8], [0, 8]]
+    plan = [[0, -1], [10, -1], [10, 3.5], [14, 3.5], [14, 4.5], [10, 4.5], [10, 8], [0, 8]]
+    mesh = build(spec("flat", 0.0), plan, 0.0)
+    building = {"id": "b", "footprint": fp, "ground_z": 0.0}
+    _, data = fit_position(mesh, building)
+    assert data["q_boundary"] < data["q_area"]
+    regions = localize("position", build_model(mesh, 0.0), building, GateThresholds(), FitParams())
+    assert regions[0].bbox[2] > 13.9 and "farthest piece" in regions[0].lines[0]
+    assert regions[1].bbox[1] < -0.9 and "farthest piece" not in regions[1].lines[0]
+
+
 def test_position_region_lists_the_wall_and_edge_pairs_snap_wall_takes():
     narrow = build(spec("gable", 2.0), [[0, 0], [8, 0], [8, 6], [0, 6]], 0.0)
     (r,) = localize("position", build_model(narrow, 0.0), building())

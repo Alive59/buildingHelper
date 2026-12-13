@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .config import GateThresholds
-from .fit import FitParams, dsm_residuals, outline_parts
+from .fit import FitParams, dsm_residuals, fit_position, outline_parts
 from .surfaces import SurfaceModel, _sid_key, touched_surfaces
 
 CRACK_M = 0.10            # a hole narrower than this (mean width) is reported as a crack
@@ -255,6 +255,10 @@ def localize_position(model: SurfaceModel, building: dict, th: GateThresholds, f
     plan, fp, missing, outside = outline_parts(model.mesh, building, fit)
     out = []
     g = model.ground_z
+    # q_fitP is the lower of two terms. Where the boundary term holds it, only the farthest
+    # piece moves the score, so that piece comes first; where the area term does, the largest.
+    _, pos = fit_position(model.mesh, building, fit)
+    by_distance = pos.get("q_boundary", 1.0) <= pos.get("q_area", 1.0)
     centroids = model.V[model.F].mean(axis=1) if len(model.F) else np.zeros((0, 3))
     for kind, parts, other in (("uncovered_footprint", missing, plan), ("outside_footprint", outside, fp)):
         for part in parts:
@@ -271,8 +275,10 @@ def localize_position(model: SurfaceModel, building: dict, th: GateThresholds, f
                 faces = [int(i) for i in np.flatnonzero(inside)]
             what = ("The footprint reaches here but no face of the mesh covers it" if kind == "uncovered_footprint"
                     else "The mesh covers this area but it lies outside the footprint")
+            holds = by_distance and far >= pos.get("boundary_m", 0.0) - 0.01
             lines = [f"{what}: {part.area:.1f} m2, x {x0:.1f} to {x1:.1f}, y {y0:.1f} to {y1:.1f}; "
-                     f"up to {far:.2f} m from the {'mesh outline' if kind == 'uncovered_footprint' else 'footprint'}.",
+                     f"up to {far:.2f} m from the {'mesh outline' if kind == 'uncovered_footprint' else 'footprint'}."
+                     + (" This is the farthest piece: q_fitP does not rise until it is brought in." if holds else ""),
                      "Footprint edges at this area (index k for snap_wall):"] + _footprint_edges_near(building, part, reach)
             lines += ["Walls of the mesh at this area:"] + (_describe(model, wall_ids) or ["  none within reach"])
             pairs = _snap_pairs(model, building, wall_ids, part, reach)
@@ -289,7 +295,7 @@ def localize_position(model: SurfaceModel, building: dict, th: GateThresholds, f
                 actions += ["remove_faces"] + (["remove_part"] if comps else [])
             z = float(model.V[:, 2].max()) if len(model.V) else g
             out.append(Region(
-                key=_key(kind, (c.x, c.y, 0.0)), regime="position", kind=kind, severity=part.area * (1.0 + far),
+                key=_key(kind, (c.x, c.y, 0.0)), regime="position", kind=kind, severity=far * (1.0 + 1e-3 * part.area) if by_distance else part.area * (1.0 + far),
                 title=f"{part.area:.1f} m2 {'of the footprint not covered by the mesh' if kind == 'uncovered_footprint' else 'of the mesh outside the footprint'}",
                 lines=lines, targets=targets, actions=actions, faces=faces,
                 labels={**_surface_labels(model, wall_ids[:4]), "AREA": (c.x, c.y, z)}, bbox=(x0, y0, x1, y1),

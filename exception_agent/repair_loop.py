@@ -54,7 +54,8 @@ def repair_system_prompt(threshold: float, max_faces: int, tolerance_m: float, f
               "- q_semantic: walls vertical; q_reg: no sliver faces\n"
               "- index: close to the lowest sub-score. An edit is kept only when it gains something: the index "
               "does not drop, no sub-score that passed fails, and a sub-score rises, a defect goes away or the "
-              "misfit to the footprint or the DSM shrinks. Otherwise the mesh is put back as it was.")
+              "plan comes closer to the footprint by more than the other sub-scores lose. Otherwise the mesh "
+              "is put back as it was.")
     return (f"{guidance_path.read_text().strip()}\n\n## Scores (fixed; you cannot change them)\n{scores}\n\n"
             f"## Output JSON schema\n{json.dumps(REPAIR_SCHEMA, ensure_ascii=False)}")
 
@@ -429,12 +430,19 @@ def _no_gain(before: IntrinsicReport, after: IntrinsicReport, model: SurfaceMode
     rose = any(v >= before.subscores.get(k, 0.0) + GAIN for k, v in after.subscores.items())
     if rose or defect_count(model_after) < defect_count(model):
         return None
-    # A sub-score can sit still while its regime gets better: q_fitP is held by its worst piece
-    # and is 0 beyond a plan width. The measured misfit itself counts as a gain too.
-    for name, (was, now) in _misfit(before, after).items():
-        if now <= was - max(0.01 * was, 0.01):
+    # q_fitP is the lower of an area term and a distance term, and the distance term is held by
+    # the farthest piece. An edit that raises a term q_fitP does not show yet is a gain too, as
+    # long as the other sub-scores do not lose more than the term gains.
+    a, b = (before.data.get("q_fitP") or {}), (after.data.get("q_fitP") or {})
+    rise = sum(max(b[k] - a[k], 0.0) for k in ("q_area", "q_boundary") if k in a and k in b)
+    if rise >= GAIN:
+        fell = {k: before.subscores.get(k, 0.0) - v for k, v in after.subscores.items()
+                if v <= before.subscores.get(k, 0.0) - GAIN}
+        if rise > sum(fell.values()):
             return None
-    return "no sub-score rose, no defect went away and the misfit to the inputs did not shrink"
+        return (f"the plan came {rise:.3f} closer to the footprint but {', '.join(fell)} fell by "
+                f"{sum(fell.values()):.3f} and no sub-score rose")
+    return "no sub-score rose, no defect went away and the plan came no closer to the footprint"
 
 
 def _misfit(before: IntrinsicReport, after: IntrinsicReport) -> dict:

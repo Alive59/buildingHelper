@@ -123,8 +123,10 @@ for a queue). Per building:
    footprint outline), `extend_to_footprint` (the mesh outline is pushed out over a part of the
    footprint it does not cover)), or `dismiss` (not a defect), or `give_up`. The harness never edits by itself.
 6. The edit is re-scored and kept only if it gains something: the index did not drop, no sub-score
-   that passed now fails, and a sub-score rose or a counted defect (open edge, over-shared edge,
-   degenerate or inverted face) went away. Otherwise it is rolled back. A region is set aside after
+   that passed now fails, and a sub-score rose, a counted defect (open edge, over-shared edge,
+   degenerate or inverted face) went away, or a term of `q_fitP` (area, distance) rose by more than
+   the other sub-scores lost. Otherwise it is rolled back. Position regions come in the order of
+   what holds `q_fitP`: the farthest piece first when the distance term is the lower one. A region is set aside after
    `max_tries_per_region` edits (2).
 7. `rebuild_full` is offered only when no region is left and a sub-score still fails; it is kept only
    if it beats both the pipeline mesh and the current mesh (at most `max_rebuilds`, 2; `--rebuilds 0`

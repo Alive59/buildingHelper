@@ -246,5 +246,5 @@ def fit_position(mesh: Mesh, building: dict, params: FitParams = FitParams()) ->
     data.update(uncovered_m2=round(sum(p.area for p in missing), 2), outside_m2=round(sum(p.area for p in outside), 2),
                 iou=round(1.0 - 2 * apart / (plan.area + fp.area + apart), 3) if plan.area + fp.area + apart > 0 else 0.0,
                 boundary_m=round(far, 2), plan_width_m=round(width, 2),
-                q_area=round(score_from_defect(d_area), 3), q_boundary=round(score_from_defect(d_boundary), 3))
+                q_area=round(score_from_defect(d_area), 4), q_boundary=round(score_from_defect(d_boundary), 4))
     return min(score_from_defect(d_area), score_from_defect(d_boundary)), data
