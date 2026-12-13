@@ -18,7 +18,10 @@ from .bmqi_score import ref_path
 from .config import GateThresholds
 from dataclasses import replace
 
-from .fit import FitParams, fit_height, prefit_dsm, vertical_offset
+import numpy as np
+
+from .builder import build
+from .fit import FitParams, building_height, dsm_residuals, fit_height, prefit_dsm, vertical_offset
 from .gate import make_gate
 from .intrinsic import IntrinsicScorer
 from .mesh import Mesh
@@ -31,6 +34,52 @@ COLS = ["case", "mesh", "faces", "index", "q_topo", "q_topoR", "q_fitP", "q_fitH
 TOLERANCES = (0.0, 0.5, 1.0)
 OFFSET_COLS = (["case", "mesh", "offset_m", "rmse_raw_m", "rmse_fit_m"]
                + [f"qH_{n}@{t:g}" for n in ("raw", "fit") for t in TOLERANCES])
+
+
+SHAPE_COLS = ["case", "mesh", "height_m", "relief_m", "offset_m", "rmse_m", "mean_abs_m", "median_abs_m", "p80_abs_m",
+              "p95_abs_m", "share_over_1m", "share_over_2m", "qH@0.5"]
+
+
+def flat_box(b: dict) -> Mesh | None:
+    """The footprint extruded to the median DSM height: what a flat rebuild gives. A yardstick
+    for how well a height measure tells a roof shape from a box."""
+    z = np.asarray([s[2] for s in b.get("dsm_samples") or []], dtype=float)
+    if not len(z):
+        return None
+    try:
+        return build({"parts": [{"name": "box", "footprint": None, "eave_height": max(float(np.median(z)) - b["ground_z"], 1.0),
+                                 "roof": {"type": "flat", "rise": 0.0, "ridge_axis": None, "upslope_azimuth_deg": None}}]},
+                     b["footprint"], b["ground_z"])
+    except Exception:
+        return None
+
+
+def shape_rows(queue: Path, fit: FitParams) -> list[dict]:
+    """Height error of the pipeline mesh, the GT mesh and a flat box, after each one's own
+    vertical offset is removed: the numbers a roof-shape measure can be built from."""
+    rows = []
+    for path in sorted(queue.glob("*.json")):
+        b = json.loads(path.read_text())
+        b["_queue_dir"] = str(queue)
+        gt = ref_path(b)
+        for label, mesh in (("pipeline", RepairHarness._pipeline_mesh(b)), ("GT", Mesh.read_obj(gt) if gt else None),
+                            ("flat box", flat_box(b))):
+            if mesh is None:
+                continue
+            fitted, _ = prefit_dsm(mesh, b, replace(fit, dsm_offset="fit"))
+            res = dsm_residuals(mesh, fitted)
+            if res is None or not res["covered"].any():
+                continue
+            d, z = np.abs(res["diff"][res["covered"]]), res["dsm"][res["covered"]]
+            q, _ = fit_height(mesh, fitted, replace(fit, dsm_tolerance_m=0.5))
+            rows.append({"case": b["id"], "mesh": label, "height_m": round(building_height(fitted), 1),
+                         "relief_m": round(float(np.percentile(z, 95) - np.percentile(z, 5)), 2),
+                         "offset_m": fitted.get("dsm_offset_m"), "rmse_m": round(float(np.sqrt((d ** 2).mean())), 2),
+                         "mean_abs_m": round(float(d.mean()), 2), "median_abs_m": round(float(np.median(d)), 2),
+                         "p80_abs_m": round(float(np.percentile(d, 80)), 2), "p95_abs_m": round(float(np.percentile(d, 95)), 2),
+                         "share_over_1m": round(float((d > 1.0).mean()), 3), "share_over_2m": round(float((d > 2.0).mean()), 3),
+                         "qH@0.5": None if q is None else round(q, 3)})
+    return rows
 
 
 def rows_for(queue: Path, scorer: IntrinsicScorer, gate) -> list[dict]:
@@ -84,8 +133,12 @@ def main(argv: list[str] | None = None) -> None:
     print("\nVertical offset pre-fit: offset_m = median(mesh top - DSM); RMSE before and after removing it; "
           "q_fitH without (raw) and with (fit) the pre-fit at tolerance 0, 0.5 and 1.0 m. Each mesh gets its own offset here.\n")
     print(md_table(rows, OFFSET_COLS, 40))
+    shape = shape_rows(a.queue, scorer.fit)
+    print("\nRoof shape: |mesh top - DSM| after each mesh's own offset is removed, for the pipeline mesh, the GT mesh and "
+          "a flat box at the median DSM height. relief_m = DSM 95th minus 5th percentile under the mesh.\n")
+    print(md_table(shape, SHAPE_COLS, 40))
     if a.json:
-        a.json.write_text(json.dumps(rows, indent=1))
+        a.json.write_text(json.dumps({"scores": rows, "shape": shape}, indent=1))
 
 
 if __name__ == "__main__":

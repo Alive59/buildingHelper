@@ -79,7 +79,8 @@ def test_fit_measures_are_one_for_a_mesh_that_matches_its_inputs():
 def test_fit_height_charges_only_what_exceeds_the_dsm_tolerance():
     b = building()
     flat6 = build(spec("flat", 0, 6.0), FP, 0.0)           # within 1 m of the gable DSM everywhere
-    assert fit_height(flat6, b)[0] == pytest.approx(1.0)
+    assert fit_height(flat6, b, FitParams(dsm_tolerance_m=1.0))[0] == pytest.approx(1.0)
+    assert fit_height(flat6, b, FitParams(dsm_tolerance_m=0.0))[0] < fit_height(flat6, b)[0] < 1.0
     q9, data = fit_height(build(spec("flat", 0, 9.0), FP, 0.0), b)
     assert q9 < 0.8 and data["mean_m"] == pytest.approx(3.0, abs=0.01)
     assert fit_height(GABLE, {**b, "dsm_samples": []})[0] is None
@@ -276,9 +277,10 @@ def test_server_run_and_analyze_with_the_repair_loop(tmp_path):
     cases = tmp_path / "cases"
     make_case(cases / "case_A", "case_A")
     server_run.main(["--cases", str(cases), "--queue", str(tmp_path / "q"), "--out", str(tmp_path / "run"),
-                     "--llm", "stub", "--scorer", "stub", "--steps", "2"])
+                     "--llm", "stub", "--scorer", "stub", "--steps", "2", "--rebuilds", "0"])
     info = json.loads((tmp_path / "run/run_info.json").read_text())
-    assert info["loop"] == "repair" and info["budget"]["steps"] == 2 and info["fit"]["dsm_tolerance_m"] == 1.0
+    assert info["budget"]["rebuilds"] == 0 and info["fit"]["dsm_offset"] == "fit"
+    assert info["loop"] == "repair" and info["budget"]["steps"] == 2 and info["fit"]["dsm_tolerance_m"] == 0.5
     result = analyze.analyze(tmp_path / "run")
     (case,) = result["cases"]
     assert case["start_index"] is not None and case["final_gate"] and analyze.is_repair(result)
@@ -340,3 +342,44 @@ def test_a_wrong_roof_shape_still_fails_after_the_prefit(tmp_path):
                             entry_of=lambda bid: lifted(bid, 2.5, dsm)).values()
     assert steps[0]["regime"] == "geometry" and outcome["dsm_offset_m"] < -2.5
     assert "already shifted by" in steps[0]["prompt"][1]["content"]
+
+
+# --- what counts as a gain, valid snap pairs, removal with a patch ----------------------------
+
+def _report(**subs):
+    from exception_agent.intrinsic import IntrinsicReport
+    base = {"q_topo": 1.0, "q_topoR": 1.0, "q_semantic": 0.9, "q_reg": 0.9, "q_fitP": 0.6, "q_fitH": 0.9, "q_faces": 1.0}
+    base.update(subs)
+    return IntrinsicReport(subscores=base, index=soft_min(base.values()), faces=80, max_faces=256, threshold=0.8,
+                           mode="builtin", data={})
+
+
+def test_an_edit_is_kept_only_when_it_gains_something():
+    from exception_agent.repair_loop import _no_gain
+    whole, open_ = build_model(GABLE, 0.0), build_model(holed(), 0.0)
+    assert "no sub-score rose" in _no_gain(_report(), _report(), whole, whole)
+    assert _no_gain(_report(), _report(q_fitP=0.7), whole, whole) is None
+    assert _no_gain(_report(), _report(), open_, whole) is None                  # a hole went away
+    assert "index dropped" in _no_gain(_report(), _report(q_fitP=0.5), whole, whole)
+    assert "q_semantic fell below" in _no_gain(_report(), _report(q_fitP=0.7, q_semantic=0.7), whole, whole)
+
+
+def test_position_region_lists_the_wall_and_edge_pairs_snap_wall_takes():
+    narrow = build(spec("gable", 2.0), [[0, 0], [8, 0], [8, 6], [0, 6]], 0.0)
+    (r,) = localize("position", build_model(narrow, 0.0), building())
+    text = "\n".join(r.lines)
+    pairs = [l for l in r.lines if "-> footprint edge" in l]
+    assert "snap_wall takes only these pairs here" in text and pairs and r.actions == ["snap_wall"]
+    assert all("footprint edge 1" in l for l in pairs if "0 deg apart" in l and "2.00 m" in l)
+    assert any("footprint edge 1: 0 deg apart, the wall would move 2.00 m" in l for l in pairs)
+
+
+def test_remove_faces_can_patch_the_gap_it_leaves():
+    from exception_agent.local_fix import apply_local_fix
+    model = build_model(GABLE, 0.0)
+    faces = list(model.surfaces["R1"].faces)
+    action = act("remove_faces", faces=faces, by="patch")
+    removed = apply_local_fix(model, action, building())
+    assert build_model(removed.mesh, 0.0).holes
+    mesh, notes = RepairHarness._patch_gap(model, removed.mesh, action, building(), [])
+    assert not build_model(mesh, 0.0).holes and "patched 1 loop" in notes[-1]

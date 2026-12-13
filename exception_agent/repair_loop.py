@@ -194,8 +194,9 @@ class RepairHarness(Harness):
                                                f"({pipeline_report.index:.3f})" if pipeline_report else "DISCARDED")
                 log["result"] = "kept" if keep else "discarded"
             else:
-                keep = after.index >= report.index - EPS
-                verdict = "KEPT" if keep else "ROLLED BACK: the index dropped, the mesh is as before"
+                why_not = _no_gain(report, after, model, build_model(candidate, ground))
+                keep = why_not is None
+                verdict = "KEPT" if keep else f"ROLLED BACK: {why_not}, the mesh is as before"
                 log["result"] = "kept" if keep else "rolled_back"
                 spent[region.key] += 1
                 tries[region.key].append(f"step {step}: {label} -> {verdict.split(':')[0]}; {change}"
@@ -246,7 +247,7 @@ class RepairHarness(Harness):
                     continue
                 found.append(r)
             if found:
-                found.sort(key=lambda r: (spent.get(r.key, 0), -r.severity))   # untried first, then worst
+                found.sort(key=lambda r: (-r.severity, spent.get(r.key, 0)))   # worst first; it returns with its tries
                 return regime, found[0], len(found)
         return None, None, 0
 
@@ -260,6 +261,8 @@ class RepairHarness(Harness):
         except Exception as e:   # a bug in an edit must not end the run: the LLM is told, the step is logged
             raise FixError(f"the edit could not be carried out ({type(e).__name__}: {e})") from e
         mesh, notes = result.mesh, list(result.notes)
+        if action["action"] == "remove_faces" and action["params"].get("by") == "patch":
+            mesh, notes = self._patch_gap(model, mesh, action, building, notes)
         also = action["params"].get("also") or []
         if also:
             anchors = [(hid, model.holes[hid].centroid) for hid in also if hid in model.holes]
@@ -278,6 +281,30 @@ class RepairHarness(Harness):
                     notes.append(f"{hid}: {e}")
             notes.append(f"same action carried out on {done} of {len(also)} other holes")
         return weld(mesh), notes
+
+    @staticmethod
+    def _patch_gap(model: SurfaceModel, mesh: Mesh, action: dict, building: dict, notes: list[str]):
+        """remove_faces with by "patch": close the loops the removal opened, in the same step.
+        A loop counts when all its corners belonged to the removed faces; loops that were open
+        before stay as they were."""
+        gone = {tuple(round(c, 4) for c in model.V[v]) for f in action["params"]["faces"] for v in model.F[f]}
+        closed = 0
+        for _ in range(8):
+            again = build_model(mesh, model.ground_z)
+            mine = [h for h in again.holes.values() if h.closed
+                    and all(tuple(round(c, 4) for c in again.V[v]) in gone for v in h.vertices)]
+            if not mine:
+                break
+            try:
+                step = apply_local_fix(again, {"action": "close_hole", "target": mine[0].id,
+                                               "params": {**action["params"], "by": "patch", "faces": None}}, building)
+            except Exception as e:
+                notes.append(f"the gap left by the removal could not be patched: {e}")
+                break
+            mesh, closed = step.mesh, closed + 1
+        notes.append(f"patched {closed} loop(s) that the removal opened" if closed
+                     else "the removal opened no closed loop to patch")
+        return mesh, notes
 
     def _user_prompt(self, building: dict, model: SurfaceModel | None, report: IntrinsicReport | None,
                      pipeline_report: IntrinsicReport | None, regime: str | None, region: Region | None,
@@ -358,9 +385,59 @@ class RepairHarness(Harness):
         return result
 
 
+GAIN = 1e-3  # a sub-score that rises by less than this did not rise
+
+
+def defect_count(model: SurfaceModel) -> int:
+    """Defects the surface model can count: open edges, edges that more than two faces use,
+    faces with no area, faces wound against their surface. The final gate takes none of them."""
+    return (sum(len(h.vertices) - (0 if h.closed else 1) for h in model.holes.values())
+            + len(model.nonmanifold_edges) + len(model.degenerate_faces)
+            + sum(len(s.inverted_faces) for s in model.surfaces.values()))
+
+
+def _no_gain(before: IntrinsicReport, after: IntrinsicReport, model: SurfaceModel, model_after: SurfaceModel) -> str | None:
+    """Why a local edit is not kept, or None when it is: the index must not drop, no sub-score
+    that passed may fail, and something must be gained, a sub-score that rose or a counted
+    defect that went away. An edit that changes the mesh without any gain is undone too, so the
+    mesh does not drift on moves no score can see."""
+    if after.index < before.index - EPS:
+        return "the index dropped"
+    lost = [k for k, v in after.subscores.items()
+            if v < after.mark(k) and before.subscores.get(k, 0.0) >= before.mark(k)]
+    if lost:
+        return f"{', '.join(lost)} fell below the pass mark"
+    rose = any(v >= before.subscores.get(k, 0.0) + GAIN for k, v in after.subscores.items())
+    if rose or defect_count(model_after) < defect_count(model):
+        return None
+    # A sub-score can sit still while its regime gets better: q_fitP is held by its worst piece
+    # and is 0 beyond a plan width. The measured misfit itself counts as a gain too.
+    for name, (was, now) in _misfit(before, after).items():
+        if now <= was - max(0.01 * was, 0.01):
+            return None
+    return "no sub-score rose, no defect went away and the misfit to the inputs did not shrink"
+
+
+def _misfit(before: IntrinsicReport, after: IntrinsicReport) -> dict:
+    """Raw misfit to the inputs, before and after: plan area off the footprint (m2) and the
+    height error beyond the tolerance (m)."""
+    def read(r):
+        p, h = r.data.get("q_fitP") or {}, r.data.get("q_fitH") or {}
+        out = {}
+        if "uncovered_m2" in p:
+            out["plan area off the footprint"] = p["uncovered_m2"] + p["outside_m2"]
+        if "excess_rms_m" in h:
+            out["height error"] = h["excess_rms_m"]
+        return out
+    a, b = read(before), read(after)
+    return {k: (a[k], b[k]) for k in a if k in b}
+
+
 def _change_text(before: IntrinsicReport | None, after: IntrinsicReport) -> str:
     if before is None:
         return f"index {after.index:.3f}"
     moved = [f"{k} {before.subscores.get(k, float('nan')):.2f} -> {v:.2f}" for k, v in after.subscores.items()
              if abs(v - before.subscores.get(k, v)) >= 0.005 or k not in before.subscores]
-    return f"index {before.index:.3f} -> {after.index:.3f}" + (f" ({', '.join(moved)})" if moved else " (no sub-score moved)")
+    moved += [f"{name} {was:.2f} -> {now:.2f} {'m2' if 'area' in name else 'm'}"
+              for name, (was, now) in _misfit(before, after).items() if abs(now - was) >= 0.01]
+    return f"index {before.index:.3f} -> {after.index:.3f}" + (f" ({', '.join(moved)})" if moved else " (nothing moved)")

@@ -223,6 +223,32 @@ def _walls_near(model: SurfaceModel, part, reach: float) -> list[tuple[float, st
     return sorted(found)[:6]
 
 
+def _snap_pairs(model: SurfaceModel, building: dict, wall_ids: list[str], part, reach: float) -> list[str]:
+    """Wall and footprint edge pairs snap_wall accepts at this area: the edge runs within 45
+    degrees of the wall. The move is the distance from the wall's centre to the edge's line."""
+    import shapely
+    fp = building["footprint"]
+    lines = []
+    for wid in wall_ids:
+        w = model.surfaces[wid]
+        n = np.asarray(w.normal, dtype=float)[:2]
+        if np.linalg.norm(n) < 1e-9:
+            continue
+        n = n / np.linalg.norm(n)
+        for k in range(len(fp)):
+            a, b = np.asarray(fp[k], dtype=float)[:2], np.asarray(fp[(k + 1) % len(fp)], dtype=float)[:2]
+            length = float(np.linalg.norm(b - a))
+            if length < 1e-6 or shapely.LineString([a, b]).distance(part) > reach:
+                continue
+            en = np.array([b[1] - a[1], a[0] - b[0]]) / length
+            turn = math.degrees(math.acos(min(1.0, abs(float(en @ n)))))
+            if turn > 45.0:
+                continue
+            move = abs(float(en @ (np.asarray(w.centroid, dtype=float)[:2] - a)))
+            lines.append((move, f"  {wid} -> footprint edge {k}: {turn:.0f} deg apart, the wall would move {move:.2f} m"))
+    return [text for _, text in sorted(lines)[:8]]
+
+
 def localize_position(model: SurfaceModel, building: dict, th: GateThresholds, fit: FitParams) -> list[Region]:
     import shapely
     plan, fp, missing, outside = outline_parts(model.mesh, building, fit)
@@ -248,8 +274,12 @@ def localize_position(model: SurfaceModel, building: dict, th: GateThresholds, f
                      f"up to {far:.2f} m from the {'mesh outline' if kind == 'uncovered_footprint' else 'footprint'}.",
                      "Footprint edges at this area (index k for snap_wall):"] + _footprint_edges_near(building, part, reach)
             lines += ["Walls of the mesh at this area:"] + (_describe(model, wall_ids) or ["  none within reach"])
+            pairs = _snap_pairs(model, building, wall_ids, part, reach)
+            lines += (["snap_wall takes only these pairs here (a wall and a footprint edge that run the same way), "
+                       "nearest first:"] + pairs if pairs else
+                      ["No wall here runs along a footprint edge of this area: snap_wall has no pair to take."])
             targets = list(wall_ids)
-            actions = ["snap_wall"]
+            actions = ["snap_wall"] if pairs else []
             if faces:
                 comps = sorted({c2.id for c2 in model.components.values() if c2.id != "C1" and set(c2.faces) <= set(faces)})
                 lines.append(f"Faces whose centre lies in this area: {faces[:40]}")

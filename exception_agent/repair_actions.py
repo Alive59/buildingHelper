@@ -66,7 +66,9 @@ ACTION_HELP = {
     "straighten_wall": "`target`: a wall. Its plane becomes vertical through its centre.",
     "merge_surfaces": "`params.surfaces`: two or more neighbouring surfaces of one kind; they become one plane.",
     "remove_part": "`target`: a component id other than C1. Its faces are deleted.",
-    "remove_faces": "`params.faces`: face indices listed in the region. They are deleted.",
+    "remove_faces": ('`params.faces`: face indices listed in the region. They are deleted. With `params.by`: "patch" '
+                     "the loop the removal opens is closed with new faces in the same step; without it the removal "
+                     "leaves open edges, which lowers q_topo and is rolled back unless the faces were surplus."),
     "flip_faces": ("`target`: a surface id (reverses its faces that are wound against the rest) or a component id "
                    "(reverses all its faces)."),
     "clean": "No target. Removes faces with no area and faces stored twice; no vertex moves.",

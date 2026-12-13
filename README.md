@@ -104,7 +104,7 @@ for a queue). Per building:
 1. Start from the pipeline (plane-fitting) mesh, the entry's prior attempt.
 2. Score it without the GT: BMQI's intrinsic sub-scores `q_topo`, `q_topoR`, `q_semantic`, `q_reg`,
    the fit to the inputs `q_fitP` (plan outline vs footprint) and `q_fitH` (top surface vs DSM samples,
-   beyond `--dsm-tolerance`, default 1.0 m), and `q_faces` (face limit). The index is their soft minimum.
+   beyond `--dsm-tolerance`, default 0.5 m), and `q_faces` (face limit). The index is their soft minimum.
    Before the DSM is used, one vertical offset per building is removed (`--dsm-offset fit`, default):
    the median of pipeline mesh top minus DSM, fitted once and kept for every step, so a terrain offset
    between the DSM and the mesh is not taken for a roof defect. `--dsm-offset none` uses the DSM as given.
@@ -115,12 +115,16 @@ for a queue). Per building:
    the DSM, leaning wall, sliver faces). The worst one goes to the LLM with its numbers, the named
    surfaces and edges around it, and pictures with the region marked.
 5. The LLM answers one local fix on that region (`close_hole`, `refit_plane`, `set_plane`,
-   `set_edge_height`, `snap_wall`, `straighten_wall`, `merge_surfaces`, `remove_part`, `remove_faces`,
+   `set_edge_height`, `snap_wall`, `straighten_wall`, `merge_surfaces`, `remove_part`, `remove_faces`
+   (with `by: "patch"` the gap it leaves is closed in the same step),
    `flip_faces`, `clean`), or `dismiss` (not a defect), or `give_up`. The harness never edits by itself.
-6. The edit is re-scored: kept if the index did not drop, rolled back otherwise. A region is set aside
-   after `max_tries_per_region` edits (2).
+6. The edit is re-scored and kept only if it gains something: the index did not drop, no sub-score
+   that passed now fails, and a sub-score rose or a counted defect (open edge, over-shared edge,
+   degenerate or inverted face) went away. Otherwise it is rolled back. A region is set aside after
+   `max_tries_per_region` edits (2).
 7. `rebuild_full` is offered only when no region is left and a sub-score still fails; it is kept only
-   if it beats both the pipeline mesh and the current mesh (at most `max_rebuilds`, 2).
+   if it beats both the pipeline mesh and the current mesh (at most `max_rebuilds`, 2; `--rebuilds 0`
+   stops with the current mesh instead).
 8. The final mesh goes once to the gate (faces, watertight, manifold, BMQI vs GT). The LLM never sees
    the gate or any GT-based number; the result is in `outcome.json` under `final_gate`.
 
@@ -131,7 +135,8 @@ python -m exception_agent.calibrate <queue_dir>
 prints, without the LLM, the GT-free sub-scores of the pipeline mesh and of the GT mesh of every case,
 the first regime, the DSM and footprint residuals, and the gate BMQI of the pipeline mesh. A second
 table gives the vertical offset of each mesh to the DSM, the RMSE before and after removing it, and
-`q_fitH` without and with the pre-fit at tolerance 0, 0.5 and 1.0 m. Use it to check the pass mark and
+`q_fitH` without and with the pre-fit at tolerance 0, 0.5 and 1.0 m. A third table gives the height
+error statistics of the pipeline mesh, the GT mesh and a flat box at the median DSM height. Use it to check the pass mark and
 the DSM tolerance on a new case set.
 
 `analyze` shows for a repair run, per case: provenance (`pipeline`, `agent_local`, `agent_rebuild`),

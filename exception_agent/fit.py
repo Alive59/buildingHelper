@@ -38,7 +38,7 @@ from .mesh import Mesh
 
 @dataclass(frozen=True)
 class FitParams:
-    dsm_tolerance_m: float = 1.0   # height difference a DSM sample may have at no cost
+    dsm_tolerance_m: float = 0.5   # height difference a DSM sample may have at no cost (after the offset pre-fit)
     min_part_m2: float = 0.05      # outline parts below this area are rounding, not defects
     boundary_step_m: float = 0.25  # spacing of the points the boundary distance is measured at
     dsm_offset: str = "fit"        # "fit": remove one vertical offset per building first; "none": use the DSM as given
