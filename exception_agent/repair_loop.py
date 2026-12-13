@@ -40,16 +40,20 @@ GUIDANCE_PATH = Path(__file__).with_name("guidance_repair.md")
 EPS = 1e-6   # an index change below this is no change
 
 
-def repair_system_prompt(threshold: float, max_faces: int, tolerance_m: float,
+def repair_system_prompt(threshold: float, max_faces: int, tolerance_m: float, flat_share: float = 0.65,
                          guidance_path: Path = GUIDANCE_PATH) -> str:
     scores = (f"- every sub-score at or above {threshold:g}, q_topo exactly 1 (a closed solid has no open edge "
               f"at all), the face count at most {max_faces}\n"
               "- q_topo, q_topoR: a closed solid with a sound roof (no open edges, no edge with more than two "
               "faces, no face wound inward, no roof faces crossing)\n"
               "- q_fitP: the plan outline of the mesh against the footprint (area overlap and largest gap)\n"
-              f"- q_fitH: roof heights against the DSM, differences up to {tolerance_m:g} m free of charge\n"
+              "- q_fitH: roof heights against the DSM: the mean height error of the mesh as a share of the error "
+              f"a flat box at the median height would have; it passes at {100 * flat_share:.0f} % or less"
+              + (f" (differences up to {tolerance_m:g} m are free)" if tolerance_m else "") + "\n"
               "- q_semantic: walls vertical; q_reg: no sliver faces\n"
-              "- index: close to the lowest sub-score; an edit is kept when the index does not drop")
+              "- index: close to the lowest sub-score. An edit is kept only when it gains something: the index "
+              "does not drop, no sub-score that passed fails, and a sub-score rises, a defect goes away or the "
+              "misfit to the footprint or the DSM shrinks. Otherwise the mesh is put back as it was.")
     return (f"{guidance_path.read_text().strip()}\n\n## Scores (fixed; you cannot change them)\n{scores}\n\n"
             f"## Output JSON schema\n{json.dumps(REPAIR_SCHEMA, ensure_ascii=False)}")
 
@@ -63,7 +67,7 @@ class RepairHarness(Harness):
         self.scorer = scorer or IntrinsicScorer(gate.thresholds, fit)
         self.localizer_errors: list[str] = []
         self.system = repair_system_prompt(gate.thresholds.intrinsic_min, gate.thresholds.max_faces,
-                                           fit.dsm_tolerance_m)
+                                           fit.dsm_tolerance_m, fit.flat_share_pass)
 
     # --- one building --------------------------------------------------------
 
@@ -189,9 +193,15 @@ class RepairHarness(Harness):
             change = _change_text(report, after)
             if kind == "rebuild_full":
                 bar = max(report.index if report else -1.0, pipeline_report.index if pipeline_report else -1.0)
-                keep = after.index > bar + EPS
-                verdict = "KEPT" if keep else ("DISCARDED: it does not score above the pipeline mesh "
-                                               f"({pipeline_report.index:.3f})" if pipeline_report else "DISCARDED")
+                # Last resort, and it must beat the pipeline mesh in every respect the scores see:
+                # a higher index, and no sub-score below the pipeline mesh's.
+                lower = [k for k, v in after.subscores.items()
+                         if pipeline_report and v < pipeline_report.subscores.get(k, 0.0) - GAIN]
+                keep = after.index > bar + EPS and not lower
+                verdict = "KEPT" if keep else (
+                    f"DISCARDED: {', '.join(lower)} is below the pipeline mesh's" if lower else
+                    f"DISCARDED: it does not score above the pipeline mesh ({pipeline_report.index:.3f})"
+                    if pipeline_report else "DISCARDED")
                 log["result"] = "kept" if keep else "discarded"
             else:
                 why_not = _no_gain(report, after, model, build_model(candidate, ground))
@@ -386,6 +396,7 @@ class RepairHarness(Harness):
 
 
 GAIN = 1e-3  # a sub-score that rises by less than this did not rise
+DROP = 5e-3  # an index that falls by less than this did not fall: a moved vertex shifts the fit scores a little
 
 
 def defect_count(model: SurfaceModel) -> int:
@@ -401,7 +412,7 @@ def _no_gain(before: IntrinsicReport, after: IntrinsicReport, model: SurfaceMode
     that passed may fail, and something must be gained, a sub-score that rose or a counted
     defect that went away. An edit that changes the mesh without any gain is undone too, so the
     mesh does not drift on moves no score can see."""
-    if after.index < before.index - EPS:
+    if after.index < before.index - DROP:
         return "the index dropped"
     lost = [k for k, v in after.subscores.items()
             if v < after.mark(k) and before.subscores.get(k, 0.0) >= before.mark(k)]
@@ -426,8 +437,8 @@ def _misfit(before: IntrinsicReport, after: IntrinsicReport) -> dict:
         out = {}
         if "uncovered_m2" in p:
             out["plan area off the footprint"] = p["uncovered_m2"] + p["outside_m2"]
-        if "excess_rms_m" in h:
-            out["height error"] = h["excess_rms_m"]
+        if "excess_mean_m" in h:
+            out["height error"] = h["excess_mean_m"]
         return out
     a, b = read(before), read(after)
     return {k: (a[k], b[k]) for k in a if k in b}

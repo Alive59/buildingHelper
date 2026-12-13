@@ -37,7 +37,7 @@ OFFSET_COLS = (["case", "mesh", "offset_m", "rmse_raw_m", "rmse_fit_m"]
 
 
 SHAPE_COLS = ["case", "mesh", "height_m", "relief_m", "offset_m", "rmse_m", "mean_abs_m", "median_abs_m", "p80_abs_m",
-              "p95_abs_m", "share_over_1m", "share_over_2m", "qH@0.5"]
+              "p95_abs_m", "share_over_1m", "share_over_2m", "flat_box_m", "share_of_flat_box", "q_fitH"]
 
 
 def flat_box(b: dict) -> Mesh | None:
@@ -71,14 +71,15 @@ def shape_rows(queue: Path, fit: FitParams) -> list[dict]:
             if res is None or not res["covered"].any():
                 continue
             d, z = np.abs(res["diff"][res["covered"]]), res["dsm"][res["covered"]]
-            q, _ = fit_height(mesh, fitted, replace(fit, dsm_tolerance_m=0.5))
+            q, hd = fit_height(mesh, fitted, fit)
             rows.append({"case": b["id"], "mesh": label, "height_m": round(building_height(fitted), 1),
                          "relief_m": round(float(np.percentile(z, 95) - np.percentile(z, 5)), 2),
                          "offset_m": fitted.get("dsm_offset_m"), "rmse_m": round(float(np.sqrt((d ** 2).mean())), 2),
                          "mean_abs_m": round(float(d.mean()), 2), "median_abs_m": round(float(np.median(d)), 2),
                          "p80_abs_m": round(float(np.percentile(d, 80)), 2), "p95_abs_m": round(float(np.percentile(d, 95)), 2),
                          "share_over_1m": round(float((d > 1.0).mean()), 3), "share_over_2m": round(float((d > 2.0).mean()), 3),
-                         "qH@0.5": None if q is None else round(q, 3)})
+                         "flat_box_m": hd.get("flat_box_m"), "share_of_flat_box": hd.get("share_of_flat_box"),
+                         "q_fitH": None if q is None else round(q, 3)})
     return rows
 
 
@@ -134,8 +135,8 @@ def main(argv: list[str] | None = None) -> None:
           "q_fitH without (raw) and with (fit) the pre-fit at tolerance 0, 0.5 and 1.0 m. Each mesh gets its own offset here.\n")
     print(md_table(rows, OFFSET_COLS, 40))
     shape = shape_rows(a.queue, scorer.fit)
-    print("\nRoof shape: |mesh top - DSM| after each mesh's own offset is removed, for the pipeline mesh, the GT mesh and "
-          "a flat box at the median DSM height. relief_m = DSM 95th minus 5th percentile under the mesh.\n")
+    print(f"\nRoof shape: |mesh top - DSM| after each mesh's own offset is removed, for the pipeline mesh, the GT mesh and "
+          "a flat box at the median DSM height. relief_m = DSM 95th minus 5th percentile under the mesh; flat_box_m = mean error of a flat roof at the median DSM height over the same samples; share_of_flat_box = mean error / flat_box_m (q_fitH passes at {scorer.fit.flat_share_pass:g} or less).\n")
     print(md_table(shape, SHAPE_COLS, 40))
     if a.json:
         a.json.write_text(json.dumps({"scores": rows, "shape": shape}, indent=1))

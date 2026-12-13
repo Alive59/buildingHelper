@@ -11,9 +11,17 @@ reference, so they sit on the same scale, q = (1 - d) / (1 + d) with d a defect 
              boundary  d = largest distance from a part of one outline that lies outside the
                        other to the other outline / plan width of the footprint
                        (2 * area / perimeter of its convex hull), clipped at 1
-  q_fitH   geometry, roof against the DSM (BMQI q_geoR with the DSM as the reference roof):
-             d = RMS over the DSM samples the mesh covers of the height difference above the
-                 DSM tolerance / height of the building in the DSM (98th percentile)
+  q_fitH   geometry, roof against the DSM, measured against a flat box:
+             E = mean over the DSM samples the mesh covers of |mesh top - DSM|
+             B = the same mean for a flat roof at the median DSM height (the error of a box that
+                 knows the height of the building and nothing of its roof), at least
+                 `min_flat_error_m`
+             d = (E / B) / (9 * flat_share_pass), clipped at 1
+           so the score is 0.8, the pass mark, when the mesh leaves `flat_share_pass` (65 %) of
+           the error of the flat box, and a flat box on a roof with relief scores 0.69. On the
+           12 Taito cases the GT meshes leave 11 to 51 %, the pipeline meshes 42 to 250 %.
+           A height error divided by the building height, as in a first version, let a flat box
+           pass on a tall building; RMS let a few samples at walls and roof equipment decide.
            A sample counts where the top face above it faces up; a face seen from behind
            (the floor through a hole, an inverted roof) is a topology defect, not a height.
            Before that, one vertical offset per building is removed (prefit_dsm): the DSM is
@@ -21,9 +29,9 @@ reference, so they sit on the same scale, q = (1 - d) / (1 + d) with d a defect 
            between the two is the terrain, not the roof. The repair loop fits it once, on the
            starting mesh, and keeps it for every later step, so all candidates of a building
            are scored against the same heights.
-           A difference up to `dsm_tolerance_m` costs nothing: a measured DSM carries noise
-           and roof equipment. Samples the mesh does not cover are left to
-           q_fitP, as BMQI leaves missing roof to q_position.
+           `dsm_tolerance_m` (default 0) is taken off every difference first, in E and in B.
+           Samples the mesh does not cover are left to q_fitP, as BMQI leaves missing roof to
+           q_position.
 
 Both are computed from inputs the LLM also sees. With predicted inputs they reward copying
 the predictor's errors; that needs confidence weights and is not handled here.
@@ -38,7 +46,9 @@ from .mesh import Mesh
 
 @dataclass(frozen=True)
 class FitParams:
-    dsm_tolerance_m: float = 0.5   # height difference a DSM sample may have at no cost (after the offset pre-fit)
+    dsm_tolerance_m: float = 0.0   # height difference a DSM sample may have at no cost (after the offset pre-fit)
+    flat_share_pass: float = 0.65  # q_fitH passes when the mesh leaves this share of a flat box's height error
+    min_flat_error_m: float = 0.25 # floor of the flat box's error: DSM noise on a roof that is flat
     min_part_m2: float = 0.05      # outline parts below this area are rounding, not defects
     boundary_step_m: float = 0.25  # spacing of the points the boundary distance is measured at
     dsm_offset: str = "fit"        # "fit": remove one vertical offset per building first; "none": use the DSM as given
@@ -159,9 +169,13 @@ def fit_height(mesh: Mesh, building: dict, params: FitParams = FitParams()) -> t
     if not len(diff):
         return None, {**data, "reason": "no roof face above any DSM sample"}
     excess = np.maximum(np.abs(diff) - params.dsm_tolerance_m, 0.0)
+    z = res["dsm"][res["covered"]]
+    flat = max(float(np.maximum(np.abs(z - np.median(z)) - params.dsm_tolerance_m, 0.0).mean()), params.min_flat_error_m)
+    share = float(excess.mean()) / flat
     data.update(mean_m=round(float(diff.mean()), 3), rmse_m=round(float(np.sqrt((diff ** 2).mean())), 3),
-                excess_rms_m=round(float(np.sqrt((excess ** 2).mean())), 3))
-    return score_from_defect(float(np.sqrt((excess ** 2).mean())) / data["height_m"]), data
+                excess_rms_m=round(float(np.sqrt((excess ** 2).mean())), 3), excess_mean_m=round(float(excess.mean()), 3),
+                flat_box_m=round(flat, 3), share_of_flat_box=round(share, 3))
+    return score_from_defect(share / (9.0 * params.flat_share_pass)), data
 
 
 # --- plan position --------------------------------------------------------------------------

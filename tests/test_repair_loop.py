@@ -76,14 +76,18 @@ def test_fit_measures_are_one_for_a_mesh_that_matches_its_inputs():
     assert soft_min([1.0, 1.0]) == 1.0 and 0.5 <= soft_min([0.5, 1.0]) < 0.53
 
 
-def test_fit_height_charges_only_what_exceeds_the_dsm_tolerance():
+def test_fit_height_measures_the_roof_against_a_flat_box():
     b = building()
-    flat6 = build(spec("flat", 0, 6.0), FP, 0.0)           # within 1 m of the gable DSM everywhere
+    flat6 = build(spec("flat", 0, 6.0), FP, 0.0)           # the flat box at the median DSM height
+    q6, data = fit_height(flat6, b)
+    assert data["share_of_flat_box"] == pytest.approx(1.0, abs=0.01) and q6 == pytest.approx(0.708, abs=0.01)
+    assert q6 < 0.8 < fit_height(GABLE, b)[0]              # a box fails on a gabled roof, the gable passes
     assert fit_height(flat6, b, FitParams(dsm_tolerance_m=1.0))[0] == pytest.approx(1.0)
-    assert fit_height(flat6, b, FitParams(dsm_tolerance_m=0.0))[0] < fit_height(flat6, b)[0] < 1.0
     q9, data = fit_height(build(spec("flat", 0, 9.0), FP, 0.0), b)
-    assert q9 < 0.8 and data["mean_m"] == pytest.approx(3.0, abs=0.01)
+    assert q9 < q6 and data["mean_m"] == pytest.approx(3.0, abs=0.01)
     assert fit_height(GABLE, {**b, "dsm_samples": []})[0] is None
+    level = {**b, "dsm_samples": [[x, y, 6.0 + 0.1 * ((i % 3) - 1)] for i, (x, y, _) in enumerate(DSM)]}
+    assert fit_height(flat6, level)[0] > 0.9               # a flat roof with DSM noise: the box is right
 
 
 def test_fit_height_leaves_the_floor_seen_through_a_hole_to_topology():
@@ -105,7 +109,8 @@ def test_lowest_failing_subscore_picks_the_regime():
     assert scorer(holed(), b).regime_order() == ["topology"]
     high_and_narrow = Mesh([(x * 0.7, y, z + (4 if z > 0 else 0)) for x, y, z in GABLE.vertices], GABLE.faces)
     r = scorer(high_and_narrow, b)
-    assert r.regime_order() == ["position", "geometry"] and r.failing()[0][0] == "q_fitP"
+    from exception_agent.intrinsic import REGIME_OF
+    assert set(r.regime_order()) == {"position", "geometry"} and r.regime_order()[0] == REGIME_OF[r.failing()[0][0]]
     over = IntrinsicScorer(GateThresholds(max_faces=8))(GABLE, b)
     assert over.subscores["q_faces"] == 0.5 and "face budget" in over.regime_order()
 
@@ -203,12 +208,13 @@ def test_an_edit_that_lowers_the_index_is_rolled_back_and_the_region_returns(tmp
     mesh = build(spec("flat", 0, 9.0), FP, 0.0)
     script = {"a": [act("set_plane", "R1", height_m=14.0), act("refit_plane", "R1")]}
     (outcome, steps), = run(tmp_path, {"a": mesh}, script).values()
-    assert [s["result"] for s in steps] == ["rolled_back", "kept"]
-    assert steps[0]["intrinsic_after"]["index"] < steps[0]["intrinsic_before"]["index"]
+    assert [s["result"] for s in steps[:2]] == ["rolled_back", "kept"]
+    assert steps[0]["intrinsic_after"]["data"]["q_fitH"]["excess_mean_m"] > steps[0]["intrinsic_before"]["data"]["q_fitH"]["excess_mean_m"]
     assert steps[1]["intrinsic_before"] == steps[0]["intrinsic_before"]           # the mesh is as before
     assert "Earlier tries on this region" in steps[1]["prompt"][1]["content"]
     assert "ROLLED BACK" in steps[1]["prompt"][1]["content"]
-    assert outcome["outcome"] == "accepted" and outcome["step_results"] == {"rolled_back": 1, "kept": 1}
+    assert outcome["step_results"] == {"rolled_back": 1, "kept": 1}
+    assert outcome["intrinsic_end"]["failing"] == ["q_fitH"]      # one flat plane under a gabled DSM still fails
 
 
 def test_rebuild_is_refused_while_a_region_is_open(tmp_path):
@@ -280,7 +286,7 @@ def test_server_run_and_analyze_with_the_repair_loop(tmp_path):
                      "--llm", "stub", "--scorer", "stub", "--steps", "2", "--rebuilds", "0"])
     info = json.loads((tmp_path / "run/run_info.json").read_text())
     assert info["budget"]["rebuilds"] == 0 and info["fit"]["dsm_offset"] == "fit"
-    assert info["loop"] == "repair" and info["budget"]["steps"] == 2 and info["fit"]["dsm_tolerance_m"] == 0.5
+    assert info["loop"] == "repair" and info["budget"]["steps"] == 2 and info["fit"]["dsm_tolerance_m"] == 0.0
     result = analyze.analyze(tmp_path / "run")
     (case,) = result["cases"]
     assert case["start_index"] is not None and case["final_gate"] and analyze.is_repair(result)

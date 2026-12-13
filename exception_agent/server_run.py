@@ -149,7 +149,7 @@ def run(a: argparse.Namespace) -> Path:
         from .fit import FitParams
         from .repair_loop import RepairHarness
         fit = FitParams(dsm_tolerance_m=a.dsm_tolerance, dsm_offset=a.dsm_offset)
-        info["fit"] = {"dsm_tolerance_m": fit.dsm_tolerance_m, "dsm_offset": fit.dsm_offset, "intrinsic_min": gate.thresholds.intrinsic_min}
+        info["fit"] = {"dsm_tolerance_m": fit.dsm_tolerance_m, "dsm_offset": fit.dsm_offset, "flat_share_pass": fit.flat_share_pass, "intrinsic_min": gate.thresholds.intrinsic_min}
         harness = RepairHarness(llm, gate, a.out, budget, fit=fit)
         info["intrinsic_mode"] = harness.scorer.mode
     else:
@@ -194,7 +194,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--rebuilds", type=int,
                    help=f"repair loop: rebuild_full tries per building once no region is left "
                         f"(default {RepairBudget.max_rebuilds}; 0 stops with the current mesh instead)")
-    p.add_argument("--dsm-tolerance", type=float, default=0.5,
+    p.add_argument("--dsm-tolerance", type=float, default=0.0,
                    help="repair loop: height difference to the DSM that q_fitH leaves uncharged, metres")
     p.add_argument("--dsm-offset", choices=["fit", "none"], default="fit",
                    help="repair loop: fit removes one vertical offset between the DSM and the pipeline mesh "

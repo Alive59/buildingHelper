@@ -296,6 +296,11 @@ def localize_position(model: SurfaceModel, building: dict, th: GateThresholds, f
 
 # --- geometry -------------------------------------------------------------------------------
 
+MIN_ERROR_SHARE = 0.05    # a roof surface with less than this share of the roof's height error is not a region
+MIN_ROOF_ERROR_M = 0.3    # nor is one whose mean error is below this (DSM noise)
+ONE_PLANE_RMS_M = 0.5     # samples that leave more than this around their best plane are not one plane
+
+
 def roof_fit_table(model: SurfaceModel, building: dict, fit: FitParams) -> dict[str, dict]:
     """Per roof surface: DSM residual statistics over the samples whose top face it carries."""
     res = dsm_residuals(model.mesh, building)
@@ -309,9 +314,9 @@ def roof_fit_table(model: SurfaceModel, building: dict, fit: FitParams) -> dict[
         if not n:
             continue
         diff = res["diff"][pick]
-        excess = np.maximum(np.abs(diff) - fit.dsm_tolerance_m, 0.0)
+        excess = np.maximum(np.abs(diff) - fit.dsm_tolerance_m, 0.0)   # "excess_sq" below: the summed height error
         row = {"n": n, "mean": float(diff.mean()), "rmse": float(np.sqrt((diff ** 2).mean())),
-               "excess_sq": float((excess ** 2).sum()), "low": float(np.percentile(diff, 10)),
+               "mean_abs": float(np.abs(diff).mean()), "excess_sq": float(excess.sum()), "low": float(np.percentile(diff, 10)),
                "high": float(np.percentile(diff, 90)), "best_rms": None}
         if n >= MIN_ROOF_SAMPLES:
             xy, z = res["xy"][pick], res["dsm"][pick]
@@ -329,19 +334,19 @@ def localize_geometry(model: SurfaceModel, building: dict, th: GateThresholds, f
     total = sum(r["excess_sq"] for r in table.values())
     out = []
     for sid, r in table.items():
-        if r["excess_sq"] <= 0 or r["n"] < 3:
-            continue
+        if r["excess_sq"] <= 0 or r["n"] < 3 or r["excess_sq"] < MIN_ERROR_SHARE * total or r["mean_abs"] < MIN_ROOF_ERROR_M:
+            continue      # a surface that carries little of the roof's height error is no region
         s = model.surfaces[sid]
         side = "above" if r["mean"] > 0 else "below"
         lines = [model.describe_surface(sid),
                  f"{r['n']} DSM samples under it: the surface is on average {abs(r['mean']):.2f} m {side} the DSM "
-                 f"(RMSE {r['rmse']:.2f} m; the middle 80 % of differences run from {r['low']:+.2f} to {r['high']:+.2f} m). "
+                 f"(mean error {r['mean_abs']:.2f} m, RMSE {r['rmse']:.2f} m; the middle 80 % of differences run from {r['low']:+.2f} to {r['high']:+.2f} m). "
                  f"It carries {100 * r['excess_sq'] / total:.0f} % of the height error of the whole roof."]
         if r["best_rms"] is not None:
             lines.append(f"The best single plane through those samples has pitch {r['best_pitch']:.0f} deg, mean height "
                          f"{r['dsm_mean']:.2f} m, and leaves {r['best_rms']:.2f} m RMS"
                          + (": one plane does not explain them (two slopes or two levels under one surface, or roof equipment)."
-                            if r["best_rms"] > fit.dsm_tolerance_m else "."))
+                            if r["best_rms"] > max(fit.dsm_tolerance_m, ONE_PLANE_RMS_M) else "."))
         feats = [f for f in model.features.values()
                  if sid in f.surfaces and f.kind in ("ridge", "hip", "valley", "eave", "step_base")]
         feats.sort(key=lambda f: -f.length)

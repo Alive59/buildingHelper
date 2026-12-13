@@ -103,8 +103,9 @@ for a queue). Per building:
 
 1. Start from the pipeline (plane-fitting) mesh, the entry's prior attempt.
 2. Score it without the GT: BMQI's intrinsic sub-scores `q_topo`, `q_topoR`, `q_semantic`, `q_reg`,
-   the fit to the inputs `q_fitP` (plan outline vs footprint) and `q_fitH` (top surface vs DSM samples,
-   beyond `--dsm-tolerance`, default 0.5 m), and `q_faces` (face limit). The index is their soft minimum.
+   the fit to the inputs `q_fitP` (plan outline vs footprint) and `q_fitH` (mean height error against
+   the DSM samples, as a share of the error of a flat box at the median DSM height; passes at 65 % or
+   less), and `q_faces` (face limit). The index is their soft minimum.
    Before the DSM is used, one vertical offset per building is removed (`--dsm-offset fit`, default):
    the median of pipeline mesh top minus DSM, fitted once and kept for every step, so a terrain offset
    between the DSM and the mesh is not taken for a roof defect. `--dsm-offset none` uses the DSM as given.
@@ -124,7 +125,7 @@ for a queue). Per building:
    `max_tries_per_region` edits (2).
 7. `rebuild_full` is offered only when no region is left and a sub-score still fails; it is kept only
    if it beats both the pipeline mesh and the current mesh (at most `max_rebuilds`, 2; `--rebuilds 0`
-   stops with the current mesh instead).
+   stops with the current mesh instead), and only if no sub-score is below the pipeline mesh's.
 8. The final mesh goes once to the gate (faces, watertight, manifold, BMQI vs GT). The LLM never sees
    the gate or any GT-based number; the result is in `outcome.json` under `final_gate`.
 
@@ -136,7 +137,8 @@ prints, without the LLM, the GT-free sub-scores of the pipeline mesh and of the 
 the first regime, the DSM and footprint residuals, and the gate BMQI of the pipeline mesh. A second
 table gives the vertical offset of each mesh to the DSM, the RMSE before and after removing it, and
 `q_fitH` without and with the pre-fit at tolerance 0, 0.5 and 1.0 m. A third table gives the height
-error statistics of the pipeline mesh, the GT mesh and a flat box at the median DSM height. Use it to check the pass mark and
+error statistics of the pipeline mesh, the GT mesh and a flat box at the median DSM height, with each
+one's share of the flat box's error. Use it to check the pass mark and
 the DSM tolerance on a new case set.
 
 `analyze` shows for a repair run, per case: provenance (`pipeline`, `agent_local`, `agent_rebuild`),

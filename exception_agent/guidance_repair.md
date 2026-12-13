@@ -36,8 +36,8 @@ action, name its target and set its numbers, and code carries it out exactly as 
 - Heights are metres above ground. Azimuths are degrees clockwise from north (+y); a roof's
   azimuth is the direction it rises toward.
 - DSM differences are mesh minus DSM: positive means the mesh is higher than the measured roof.
-  A measured DSM includes roof equipment, parapets and noise; differences up to the stated
-  tolerance cost nothing.
+  A measured DSM includes roof equipment, parapets and noise: a few samples far off do not make
+  a surface wrong, a whole surface off by a metre does.
 - Pictures: the roof image and the height map are inputs. The renders show the current mesh
   with the region in red; magenta lines are its edges; blue is a face seen from behind (the
   inside of the building through a hole, or a face wound inward).
