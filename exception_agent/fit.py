@@ -1,0 +1,193 @@
+"""GT-free fit of a mesh to its own inputs: the footprint (position) and the DSM (geometry).
+
+BMQI's intrinsic sub-scores (q_topo, q_topoR, q_semantic, q_reg) say nothing about where the
+building stands or how high its roof is: q_position, q_cubic and q_geoR need the reference
+mesh. These two measures take BMQI's own formulas and put an input in the place of the
+reference, so they sit on the same scale, q = (1 - d) / (1 + d) with d a defect share:
+
+  q_fitP   position, mesh against the footprint polygon (BMQI q_position with the footprint as
+           the reference outline). The lower of
+             area      d = |P xor F| / (|P| + |F|), P the plan outline of the mesh
+             boundary  d = largest distance from a part of one outline that lies outside the
+                       other to the other outline / plan width of the footprint
+                       (2 * area / perimeter of its convex hull), clipped at 1
+  q_fitH   geometry, roof against the DSM (BMQI q_geoR with the DSM as the reference roof):
+             d = RMS over the DSM samples the mesh covers of the height difference above the
+                 DSM tolerance / height of the building in the DSM (98th percentile)
+           A sample counts where the top face above it faces up; a face seen from behind
+           (the floor through a hole, an inverted roof) is a topology defect, not a height.
+           A difference up to `dsm_tolerance_m` costs nothing: a measured DSM carries noise,
+           roof equipment and a ground estimate. Samples the mesh does not cover are left to
+           q_fitP, as BMQI leaves missing roof to q_position.
+
+Both are computed from inputs the LLM also sees. With predicted inputs they reward copying
+the predictor's errors; that needs confidence weights and is not handled here.
+"""
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+from .mesh import Mesh
+
+
+@dataclass(frozen=True)
+class FitParams:
+    dsm_tolerance_m: float = 1.0   # height difference a DSM sample may have at no cost
+    min_part_m2: float = 0.05      # outline parts below this area are rounding, not defects
+    boundary_step_m: float = 0.25  # spacing of the points the boundary distance is measured at
+
+
+def score_from_defect(d: float) -> float:
+    """BMQI's one map from a defect share to a score."""
+    d = min(max(float(d), 0.0), 1.0)
+    return (1.0 - d) / (1.0 + d)
+
+
+def soft_min(values, beta: float = 30.0) -> float:
+    """BMQI's index over sub-scores: the soft minimum (close to the worst one)."""
+    q = [float(v) for v in values]
+    low = min(q)
+    return float(low - math.log(math.fsum(math.exp(-beta * (v - low)) for v in q) / len(q)) / beta)
+
+
+# --- roof heights ---------------------------------------------------------------------------
+
+def top_surface(mesh: Mesh, xy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Highest mesh surface above each (x, y): heights (NaN where the mesh does not cover the
+    point) and the face that carries it (-1 there). Same rule as Mesh.top_z_at, vectorised."""
+    xy = np.asarray(xy, dtype=float).reshape(-1, 2)
+    z = np.full(len(xy), np.nan)
+    face = np.full(len(xy), -1)
+    if not mesh.faces or not len(xy):
+        return z, face
+    V = np.asarray(mesh.vertices, dtype=float)
+    F = np.asarray(mesh.faces, dtype=np.int64)
+    a, b, c = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+    det = (b[:, 1] - c[:, 1]) * (a[:, 0] - c[:, 0]) + (c[:, 0] - b[:, 0]) * (a[:, 1] - c[:, 1])
+    ok = np.abs(det) > 1e-12                       # vertical or degenerate in plan view
+    a, b, c, det, index = a[ok], b[ok], c[ok], det[ok], np.flatnonzero(ok)
+    if not len(index):
+        return z, face
+    px, py = xy[:, 0][:, None], xy[:, 1][:, None]
+    l1 = ((b[:, 1] - c[:, 1]) * (px - c[:, 0]) + (c[:, 0] - b[:, 0]) * (py - c[:, 1])) / det
+    l2 = ((c[:, 1] - a[:, 1]) * (px - c[:, 0]) + (a[:, 0] - c[:, 0]) * (py - c[:, 1])) / det
+    l3 = 1.0 - l1 - l2
+    height = np.where((l1 >= -1e-9) & (l2 >= -1e-9) & (l3 >= -1e-9),
+                      l1 * a[:, 2] + l2 * b[:, 2] + l3 * c[:, 2], -np.inf)
+    best = height.argmax(axis=1)
+    top = height[np.arange(len(xy)), best]
+    hit = np.isfinite(top)
+    z[hit], face[hit] = top[hit], index[best[hit]]
+    return z, face
+
+
+def dsm_residuals(mesh: Mesh, building: dict) -> dict | None:
+    """Per DSM sample: mesh top minus DSM. None when the building has no DSM samples."""
+    samples = np.asarray(building.get("dsm_samples") or [], dtype=float).reshape(-1, 3)
+    if not len(samples):
+        return None
+    top, face = top_surface(mesh, samples[:, :2])
+    # A top face seen from behind is the inside of the building showing through a hole, or an
+    # inverted roof face: that is topology, not a roof height.
+    V, F = np.asarray(mesh.vertices, dtype=float), np.asarray(mesh.faces, dtype=np.int64).reshape(-1, 3)
+    up = np.zeros(len(F), dtype=bool)
+    if len(F):
+        a, b, c = V[F[:, 0]], V[F[:, 1]], V[F[:, 2]]
+        up = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0]) > 0
+    covered = np.isfinite(top) & np.where(face >= 0, up[np.clip(face, 0, None)] if len(F) else False, False)
+    return {"xy": samples[:, :2], "dsm": samples[:, 2], "top": top, "face": face,
+            "diff": top - samples[:, 2], "covered": covered}
+
+
+def building_height(building: dict) -> float:
+    """Height of the building in its DSM: 98th percentile above the ground, at least 1 m."""
+    z = np.asarray([s[2] for s in building.get("dsm_samples") or []], dtype=float) - building["ground_z"]
+    return max(float(np.percentile(z, 98)) if len(z) else 0.0, 1.0)
+
+
+def fit_height(mesh: Mesh, building: dict, params: FitParams = FitParams()) -> tuple[float | None, dict]:
+    res = dsm_residuals(mesh, building)
+    if res is None:
+        return None, {"reason": "no DSM samples"}
+    diff = res["diff"][res["covered"]]
+    data = {"samples": int(len(res["covered"])), "covered": int(res["covered"].sum()),
+            "tolerance_m": params.dsm_tolerance_m, "height_m": round(building_height(building), 2)}
+    if not len(diff):
+        return None, {**data, "reason": "no roof face above any DSM sample"}
+    excess = np.maximum(np.abs(diff) - params.dsm_tolerance_m, 0.0)
+    data.update(mean_m=round(float(diff.mean()), 3), rmse_m=round(float(np.sqrt((diff ** 2).mean())), 3),
+                excess_rms_m=round(float(np.sqrt((excess ** 2).mean())), 3))
+    return score_from_defect(float(np.sqrt((excess ** 2).mean())) / data["height_m"]), data
+
+
+# --- plan position --------------------------------------------------------------------------
+
+def _shapely():
+    try:
+        import shapely
+    except ImportError as e:
+        raise ImportError("the footprint fit needs shapely (a dependency of bmqi): pip install shapely") from e
+    return shapely
+
+
+def plan_outline(mesh: Mesh, grid: float = 1e-4):
+    """Plan region the mesh covers seen from above: the union of its plan triangles."""
+    shapely = _shapely()
+    if not mesh.faces:
+        return shapely.MultiPolygon()
+    V = np.asarray(mesh.vertices, dtype=float)
+    tri = shapely.polygons(np.round(V[np.asarray(mesh.faces, dtype=np.int64)][:, :, :2] / grid) * grid)
+    tri = shapely.set_precision(tri[shapely.is_valid(tri)], grid)
+    tri = tri[~shapely.is_empty(tri) & (shapely.get_type_id(tri) == shapely.GeometryType.POLYGON)]
+    if not len(tri):
+        return shapely.MultiPolygon()
+    return shapely.union_all(tri, grid_size=grid)
+
+
+def footprint_polygon(building: dict, grid: float = 1e-4):
+    shapely = _shapely()
+    poly = shapely.make_valid(shapely.Polygon([(float(x), float(y)) for x, y in building["footprint"]]))
+    return shapely.set_precision(poly, grid)
+
+
+def outline_parts(mesh: Mesh, building: dict, params: FitParams = FitParams()):
+    """(plan outline, footprint, parts of the footprint the mesh does not cover, parts of the
+    mesh outside the footprint), the parts as lists of polygons above the rounding area."""
+    shapely = _shapely()
+    plan, fp = plan_outline(mesh), footprint_polygon(building)
+
+    def parts(a, b):
+        diff = shapely.difference(a, b, grid_size=1e-4)
+        return [p for p in shapely.get_parts(diff)
+                if p.geom_type == "Polygon" and p.area > params.min_part_m2]
+
+    return plan, fp, parts(fp, plan), parts(plan, fp)
+
+
+def _farthest(part, other_boundary, step: float) -> float:
+    shapely = _shapely()
+    line = shapely.segmentize(part.boundary, step)
+    pts = shapely.points(shapely.get_coordinates(line))
+    return float(shapely.distance(pts, other_boundary).max()) if len(pts) else 0.0
+
+
+def fit_position(mesh: Mesh, building: dict, params: FitParams = FitParams()) -> tuple[float, dict]:
+    shapely = _shapely()
+    plan, fp, missing, outside = outline_parts(mesh, building, params)
+    data = {"footprint_m2": round(fp.area, 2), "mesh_plan_m2": round(plan.area, 2)}
+    if not fp.area > 0:
+        return 0.0, {**data, "reason": "footprint has no area"}
+    if not plan.area > 0:
+        return 0.0, data
+    apart = shapely.symmetric_difference(plan, fp, grid_size=1e-4).area
+    d_area = apart / (plan.area + fp.area)
+    width = 2.0 * fp.area / fp.convex_hull.length
+    far = max([_farthest(p, plan.boundary, params.boundary_step_m) for p in missing]
+              + [_farthest(p, fp.boundary, params.boundary_step_m) for p in outside] + [0.0])
+    d_boundary = min(far / width, 1.0)
+    data.update(uncovered_m2=round(sum(p.area for p in missing), 2), outside_m2=round(sum(p.area for p in outside), 2),
+                iou=round(1.0 - 2 * apart / (plan.area + fp.area + apart), 3) if plan.area + fp.area + apart > 0 else 0.0,
+                boundary_m=round(far, 2), plan_width_m=round(width, 2),
+                q_area=round(score_from_defect(d_area), 3), q_boundary=round(score_from_defect(d_boundary), 3))
+    return min(score_from_defect(d_area), score_from_defect(d_boundary)), data

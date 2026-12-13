@@ -1,0 +1,296 @@
+"""The repair loop: fit measures, regime selection, localizers, rollback, rebuild as last resort,
+and the final gate hidden from the LLM."""
+import json
+
+import numpy as np
+import pytest
+
+from exception_agent.builder import build
+from exception_agent.config import GateThresholds, RepairBudget
+from exception_agent.fit import fit_height, fit_position, soft_min
+from exception_agent.gate import make_gate
+from exception_agent.intrinsic import IntrinsicScorer
+from exception_agent.llm import StubLLM
+from exception_agent.localize import localize
+from exception_agent.mesh import Mesh
+from exception_agent.repair_actions import REPAIR_SCHEMA, check_in_region, parse_repair_action
+from exception_agent.repair_loop import RepairHarness
+from exception_agent.actions import RejectedOutput
+from exception_agent.surfaces import build_model
+
+pytest.importorskip("shapely")
+
+FP = [[0, 0], [10, 0], [10, 6], [0, 6]]
+PARAMS = dict(by=None, surface=None, surfaces=None, faces=None, also=None, pitch_deg=None, azimuth_deg=None,
+              height_m=None, z_m=None, footprint_edge=None, tolerance_m=None, bounds=None)
+
+
+def spec(kind, rise=0.0, eave=5.0):
+    return {"parts": [{"name": "a", "footprint": None, "eave_height": eave, "roof": {
+        "type": kind, "rise": rise, "ridge_axis": "long" if kind in ("gable", "hip") else None,
+        "upslope_azimuth_deg": None}}]}
+
+
+def act(action, target=None, geometry=None, diagnosis=None, **p):
+    return dict(action=action, reason="r", target=target, params={**PARAMS, **p}, geometry=geometry, diagnosis=diagnosis)
+
+
+GABLE = build(spec("gable", 2.0), FP, 0.0)
+XS, YS = np.meshgrid(np.arange(0.25, 10, 0.5), np.arange(0.25, 6, 0.5))
+DSM = [[float(x), float(y), GABLE.top_z_at(x, y)] for x, y in zip(XS.ravel(), YS.ravel())]
+
+
+def building(bid="b"):
+    return {"id": bid, "footprint": FP, "ground_z": 0.0, "dsm_samples": DSM, "_stub_reference": DSM}
+
+
+def holed():
+    return Mesh(list(GABLE.vertices), GABLE.faces[:-2])     # one roof plane gone
+
+
+def run(tmp_path, meshes: dict, script: dict, **budget):
+    queue = tmp_path / "queue"
+    (queue / "files").mkdir(parents=True)
+    for bid, mesh in meshes.items():
+        entry = building(bid)
+        if mesh is not None:
+            mesh.write_obj(queue / "files" / f"{bid}.obj")
+            entry["attempts"] = [{"route": "AR", "mesh_path": f"files/{bid}.obj"}]
+        (queue / f"{bid}.json").write_text(json.dumps(entry))
+    out = tmp_path / "out"
+    RepairHarness(StubLLM(script), make_gate("stub"), out, RepairBudget(**budget)).run_queue(queue)
+    read = lambda bid: (json.loads((out / bid / "outcome.json").read_text()),
+                        [json.loads(l) for l in (out / bid / "steps.jsonl").read_text().splitlines()]
+                        if (out / bid / "steps.jsonl").is_file() else [])
+    return {bid: read(bid) for bid in meshes}
+
+
+# --- fit measures and regime selection -------------------------------------------------------
+
+def test_fit_measures_are_one_for_a_mesh_that_matches_its_inputs():
+    b = building()
+    assert fit_position(GABLE, b)[0] == pytest.approx(1.0)
+    assert fit_height(GABLE, b)[0] == pytest.approx(1.0)
+    assert soft_min([1.0, 1.0]) == 1.0 and 0.5 <= soft_min([0.5, 1.0]) < 0.53
+
+
+def test_fit_height_charges_only_what_exceeds_the_dsm_tolerance():
+    b = building()
+    flat6 = build(spec("flat", 0, 6.0), FP, 0.0)           # within 1 m of the gable DSM everywhere
+    assert fit_height(flat6, b)[0] == pytest.approx(1.0)
+    q9, data = fit_height(build(spec("flat", 0, 9.0), FP, 0.0), b)
+    assert q9 < 0.8 and data["mean_m"] == pytest.approx(3.0, abs=0.01)
+    assert fit_height(GABLE, {**b, "dsm_samples": []})[0] is None
+
+
+def test_fit_height_leaves_the_floor_seen_through_a_hole_to_topology():
+    q, data = fit_height(holed(), building())
+    assert q == pytest.approx(1.0) and data["covered"] < data["samples"]
+
+
+def test_fit_position_drops_when_the_mesh_leaves_the_footprint():
+    narrow = Mesh([(x * 0.7, y, z) for x, y, z in GABLE.vertices], GABLE.faces)
+    q, data = fit_position(narrow, building())
+    assert q < 0.5 and data["uncovered_m2"] == pytest.approx(18.0, abs=0.1) and data["outside_m2"] == 0
+    shifted = Mesh([(x + 2, y, z) for x, y, z in GABLE.vertices], GABLE.faces)
+    assert fit_position(shifted, building())[1]["outside_m2"] == pytest.approx(12.0, abs=0.1)
+
+
+def test_lowest_failing_subscore_picks_the_regime():
+    scorer, b = IntrinsicScorer(), building()
+    assert scorer(GABLE, b).passed and scorer(GABLE, b).regime_order() == []
+    assert scorer(holed(), b).regime_order() == ["topology"]
+    high_and_narrow = Mesh([(x * 0.7, y, z + (4 if z > 0 else 0)) for x, y, z in GABLE.vertices], GABLE.faces)
+    r = scorer(high_and_narrow, b)
+    assert r.regime_order() == ["position", "geometry"] and r.failing()[0][0] == "q_fitP"
+    over = IntrinsicScorer(GateThresholds(max_faces=8))(GABLE, b)
+    assert over.subscores["q_faces"] == 0.5 and "face budget" in over.regime_order()
+
+
+# --- localizers ------------------------------------------------------------------------------
+
+def test_topology_localizer_names_the_hole_and_its_surfaces():
+    regions = localize("topology", build_model(holed(), 0.0), building())
+    assert [r.kind for r in regions] == ["hole"]
+    r = regions[0]
+    assert r.targets[0] == "H1" and "close_hole" in r.actions and len(r.edges) == 4 and r.bbox is not None
+
+
+def two_cracked_boxes():
+    """Two boxes side by side; on each the roof has let go of the south wall by 2 cm."""
+    part = lambda name, x0, x1: {"name": name, "footprint": [[x0, 0], [x1, 0], [x1, 6], [x0, 6]], "eave_height": 5.0,
+                                 "roof": {"type": "flat", "rise": 0, "ridge_axis": None, "upslope_azimuth_deg": None}}
+    mesh = build({"parts": [part("a", 0, 4), part("b", 6, 10)]}, FP, 0.0)
+    for off in (0, 8):
+        n = len(mesh.vertices)
+        mesh.vertices += [(*mesh.vertices[off + 4][:2], 5.02), (*mesh.vertices[off + 5][:2], 5.02)]
+        lifted = {off + 4: n, off + 5: n + 1}
+        base = 12 * (off // 8)
+        mesh.faces[base + 10:base + 12] = [tuple(lifted.get(i, i) for i in f) for f in mesh.faces[base + 10:base + 12]]
+    return mesh
+
+
+def test_cracks_list_their_siblings_for_also():
+    regions = localize("topology", build_model(two_cracked_boxes(), 0.0), building())
+    cracks = [r for r in regions if r.kind == "crack"]
+    assert len(cracks) == 2 and cracks[0].similar == [cracks[1].targets[0]]
+    assert [r.kind for r in regions if r.kind != "crack"] == ["separate_part"]
+
+
+def test_geometry_localizer_ranks_the_roof_surface_that_is_off():
+    mesh = build(spec("flat", 0, 9.0), FP, 0.0)
+    (r,) = localize("geometry", build_model(mesh, 0.0), building())
+    assert r.kind == "roof_off_dsm" and r.targets[0] == "R1" and "3.00 m above the DSM" in "\n".join(r.lines)
+    assert localize("geometry", build_model(GABLE, 0.0), building()) == []
+
+
+def test_position_localizer_reports_the_uncovered_footprint_with_its_edges_and_walls():
+    narrow = Mesh([(x * 0.7, y, z) for x, y, z in GABLE.vertices], GABLE.faces)
+    (r,) = localize("position", build_model(narrow, 0.0), building())
+    assert r.kind == "uncovered_footprint" and r.actions == ["snap_wall"]
+    assert "footprint edge 1" in "\n".join(r.lines) and any(t.startswith("W") for t in r.targets)
+
+
+def test_wall_localizer_finds_a_lean():
+    leaning = Mesh([(x + (0.5 if z > 0 and x > 5 else 0), y, z) for x, y, z in build(spec("flat"), FP, 0.0).vertices],
+                   build(spec("flat"), FP, 0.0).faces)
+    regions = localize("walls", build_model(leaning, 0.0), building())
+    assert [r.kind for r in regions] == ["leaning_wall"] and "straighten_wall" in regions[0].actions
+
+
+# --- the answer schema -----------------------------------------------------------------------
+
+def test_answers_must_stay_inside_the_region():
+    (region,) = localize("topology", build_model(holed(), 0.0), building())
+    check_in_region(parse_repair_action(json.dumps(act("close_hole", "H1", by="patch"))), region)
+    for bad, msg in ((act("close_hole", "H9", by="patch"), "not part of this region"),
+                     (act("refit_plane", "R1"), "not an action for this region"),
+                     (act("close_hole", "H1", by="extend", surface="R7"), "params.surface"),
+                     (act("remove_faces", faces=[999]), "outside this region"),
+                     (act("close_hole", "H1", by="patch", also=["H2"]), "params.also")):
+        with pytest.raises(RejectedOutput, match=msg):
+            check_in_region(parse_repair_action(json.dumps(bad)), region)
+    with pytest.raises(RejectedOutput, match="diagnosis"):
+        parse_repair_action(json.dumps(act("dismiss")))
+    assert set(REPAIR_SCHEMA["required"]) == {"action", "reason", "target", "params", "geometry", "diagnosis"}
+
+
+# --- the loop --------------------------------------------------------------------------------
+
+def test_local_fix_is_kept_and_the_final_gate_stays_hidden(tmp_path):
+    (outcome, steps), = run(tmp_path, {"a": holed()}, {"a": [act("close_hole", "H1", by="patch")]}).values()
+    assert outcome["outcome"] == "accepted" and outcome["provenance"] == "agent_local"
+    assert outcome["stopped_by"] == "every GT-free sub-score passes" and outcome["steps"] == 1
+    assert steps[0]["result"] == "kept" and steps[0]["regime"] == "topology"
+    assert steps[0]["intrinsic_after"]["index"] > steps[0]["intrinsic_before"]["index"]
+    assert outcome["final_gate"]["passed"]
+    seen = json.dumps(steps[0]["prompt"])
+    for hidden in ("BRICE", "BMQI", "_stub_reference", "final_gate", "similarity"):
+        assert hidden not in seen
+    assert "REGION: H1" in steps[0]["prompt"][1]["content"] and len(steps[0]["images"]) >= 2
+
+
+def test_a_passing_pipeline_mesh_goes_straight_to_the_final_gate(tmp_path):
+    (outcome, steps), = run(tmp_path, {"a": GABLE}, {}).values()
+    assert outcome["outcome"] == "accepted" and outcome["provenance"] == "pipeline"
+    assert outcome["steps"] == 0 and steps == []
+
+
+def test_an_edit_that_lowers_the_index_is_rolled_back_and_the_region_returns(tmp_path):
+    mesh = build(spec("flat", 0, 9.0), FP, 0.0)
+    script = {"a": [act("set_plane", "R1", height_m=14.0), act("refit_plane", "R1")]}
+    (outcome, steps), = run(tmp_path, {"a": mesh}, script).values()
+    assert [s["result"] for s in steps] == ["rolled_back", "kept"]
+    assert steps[0]["intrinsic_after"]["index"] < steps[0]["intrinsic_before"]["index"]
+    assert steps[1]["intrinsic_before"] == steps[0]["intrinsic_before"]           # the mesh is as before
+    assert "Earlier tries on this region" in steps[1]["prompt"][1]["content"]
+    assert "ROLLED BACK" in steps[1]["prompt"][1]["content"]
+    assert outcome["outcome"] == "accepted" and outcome["step_results"] == {"rolled_back": 1, "kept": 1}
+
+
+def test_rebuild_is_refused_while_a_region_is_open(tmp_path):
+    mesh = build(spec("flat", 0, 9.0), FP, 0.0)
+    script = {"a": [act("rebuild_full", geometry=spec("gable", 2.0)), act("refit_plane", "R1")]}
+    (outcome, steps), = run(tmp_path, {"a": mesh}, script).values()
+    assert steps[0]["result"] == "rejected" and "only when no region is left" in steps[0]["error"]
+    assert steps[1]["result"] == "kept" and outcome["provenance"] == "agent_local"
+
+
+def test_dismissed_region_is_not_raised_again_and_rebuild_must_beat_the_pipeline_mesh(tmp_path):
+    mesh = build(spec("flat", 0, 9.0), FP, 0.0)
+    script = {"a": [act("dismiss", diagnosis="roof equipment"),
+                    act("rebuild_full", geometry=spec("flat", 0, 12.0)),      # worse than the pipeline mesh
+                    act("rebuild_full", geometry=spec("gable", 2.0))]}        # better
+    (outcome, steps), = run(tmp_path, {"a": mesh}, script).values()
+    assert [s["result"] for s in steps] == ["dismissed", "discarded", "kept"]
+    assert steps[1]["region"] is None and "No region is open" in steps[1]["prompt"][1]["content"]
+    assert outcome["dismissed"][0]["diagnosis"] == "roof equipment"
+    assert outcome["provenance"] == "agent_rebuild" and outcome["outcome"] == "accepted"
+
+
+def test_rebuilds_are_capped_and_a_failed_final_gate_goes_to_human_review(tmp_path):
+    mesh = build(spec("flat", 0, 9.0), FP, 0.0)
+    worse = act("rebuild_full", geometry=spec("flat", 0, 12.0))
+    script = {"a": [act("dismiss", diagnosis="x"), worse, worse, worse]}
+    (outcome, steps), = run(tmp_path, {"a": mesh}, script).values()
+    assert [s["result"] for s in steps] == ["dismissed", "discarded", "discarded"]
+    assert outcome["stopped_by"] == "no region left and the rebuild tries are used"
+    assert outcome["outcome"] == "human_review" and outcome["provenance"] == "pipeline"
+    assert not outcome["final_gate"]["passed"] and outcome["human_agrees"] is None
+
+
+def test_a_region_is_set_aside_after_its_tries(tmp_path):
+    mesh = build(spec("flat", 0, 9.0), FP, 0.0)
+    bad = act("set_plane", "R1", height_m=14.0)
+    (outcome, steps), = run(tmp_path, {"a": mesh}, {"a": [bad, bad, bad]}, max_steps=4).values()
+    assert [s["result"] for s in steps[:2]] == ["rolled_back", "rolled_back"]
+    assert steps[2]["region"] is None and outcome["set_aside"]          # third step: no region left
+
+
+def test_give_up_stops_with_the_current_mesh_and_no_pipeline_mesh_opens_rebuild(tmp_path):
+    res = run(tmp_path, {"a": holed(), "b": None},
+              {"a": [act("give_up", diagnosis="inputs disagree")], "b": [act("rebuild_full", geometry=spec("gable", 2.0))]})
+    outcome, steps = res["a"]
+    assert outcome["stopped_by"] == "give_up" and outcome["diagnosis"] == "inputs disagree"
+    assert outcome["outcome"] == "human_review" and steps[0]["result"] == "give_up"
+    outcome, steps = res["b"]
+    assert steps[0]["result"] == "kept" and outcome["provenance"] == "agent_rebuild" and outcome["outcome"] == "accepted"
+
+
+def test_also_closes_the_other_cracks_in_one_step(tmp_path):
+    mesh = two_cracked_boxes()
+    script = {"a": [act("dismiss", diagnosis="two buildings on one lot"),
+                    act("close_hole", "H1", by="stitch", tolerance_m=0.05, also=["H2"])]}
+    (outcome, steps), = run(tmp_path, {"a": mesh}, script).values()
+    assert [s["result"] for s in steps[:2]] == ["dismissed", "kept"]
+    assert "same action carried out on 1 of 1 other holes" in steps[1]["notes"][-1]
+    final = build_model(Mesh.read_obj(outcome["mesh_path"]), 0.0)
+    assert not final.holes and len(final.components) == 2      # both cracks closed, both boxes kept
+
+
+def test_server_run_and_analyze_with_the_repair_loop(tmp_path):
+    from exception_agent import analyze, server_run
+    from tests.test_server_run import make_case
+    cases = tmp_path / "cases"
+    make_case(cases / "case_A", "case_A")
+    server_run.main(["--cases", str(cases), "--queue", str(tmp_path / "q"), "--out", str(tmp_path / "run"),
+                     "--llm", "stub", "--scorer", "stub", "--steps", "2"])
+    info = json.loads((tmp_path / "run/run_info.json").read_text())
+    assert info["loop"] == "repair" and info["budget"]["steps"] == 2 and info["fit"]["dsm_tolerance_m"] == 1.0
+    result = analyze.analyze(tmp_path / "run")
+    (case,) = result["cases"]
+    assert case["start_index"] is not None and case["final_gate"] and analyze.is_repair(result)
+    assert "final_gate" in analyze.report_markdown(result)
+
+
+def test_topology_passes_only_when_exactly_closed():
+    from exception_agent.intrinsic import IntrinsicReport
+    subs = {"q_topo": 0.95, "q_topoR": 0.95, "q_semantic": 0.9, "q_reg": 0.9, "q_fitP": 0.9,
+            "q_fitH": 0.9, "q_faces": 1.0}
+    report = IntrinsicReport(subscores=subs, index=0.9, faces=80, max_faces=256, threshold=0.8,
+                             mode="builtin", data={})
+    assert [name for name, _ in report.failing()] == ["q_topo"]
+    assert not report.passed
+    assert report.regime_order()[0] == "topology"
+    report.subscores["q_topo"] = 1.0
+    assert report.passed

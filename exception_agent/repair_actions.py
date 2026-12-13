@@ -1,0 +1,142 @@
+"""The LLM's answer in the repair loop: one local fix on the region in front of it, a dismissal,
+a full rebuild (last resort) or give_up.
+
+As in actions.py, permissions are structural: the schema has no field for another building,
+a threshold or a file, and every id the answer names must belong to the region it was shown.
+"""
+import json
+
+import jsonschema
+
+from .actions import RejectedOutput
+from .builder import GEOMETRY_SCHEMA
+from .local_fix import LOCAL_ACTIONS
+from .localize import Region
+
+OTHER_ACTIONS = ("dismiss", "rebuild_full", "give_up")
+REPAIR_ACTIONS = LOCAL_ACTIONS + OTHER_ACTIONS
+
+_NUM = {"type": ["number", "null"]}
+PARAMS_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["by", "surface", "surfaces", "faces", "also", "pitch_deg", "azimuth_deg", "height_m", "z_m",
+                 "footprint_edge", "tolerance_m", "bounds"],
+    "properties": {
+        "by": {"enum": ["patch", "stitch", "extend", None], "description": "close_hole: how"},
+        "surface": {"type": ["string", "null"], "description": "close_hole by extend: the bordering surface"},
+        "surfaces": {"type": ["array", "null"], "items": {"type": "string"}, "description": "merge_surfaces"},
+        "faces": {"type": ["array", "null"], "items": {"type": "integer"}, "description": "remove_faces"},
+        "also": {"type": ["array", "null"], "items": {"type": "string"},
+                 "description": "close_hole: other holes of the same kind to close the same way"},
+        "pitch_deg": _NUM, "azimuth_deg": _NUM, "height_m": _NUM, "z_m": _NUM,
+        "footprint_edge": {"type": ["integer", "null"]},
+        "tolerance_m": _NUM,
+        "bounds": {"type": ["array", "null"], "items": {"type": "number"}, "minItems": 4, "maxItems": 4},
+    },
+}
+
+REPAIR_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["action", "reason", "target", "params", "geometry", "diagnosis"],
+    "properties": {
+        "action": {"enum": list(REPAIR_ACTIONS)},
+        "reason": {"type": "string", "description": "why this action, citing the region's measurements"},
+        "target": {"type": ["string", "null"], "description": "an id from the region (surface, edge, hole, component)"},
+        "params": {"anyOf": [PARAMS_SCHEMA, {"type": "null"}]},
+        "geometry": {"anyOf": [GEOMETRY_SCHEMA, {"type": "null"}], "description": "rebuild_full only"},
+        "diagnosis": {"type": ["string", "null"], "description": "required for dismiss and give_up"},
+    },
+}
+
+ACTION_HELP = {
+    "close_hole": ('`target`: the hole id. `params.by`: "patch" puts new faces across the loop and moves no vertex; '
+                   '"stitch" merges loop vertices closer than `params.tolerance_m` (up to 1 m), for a crack; '
+                   '"extend" moves the loop vertices onto the plane of `params.surface` (a bordering surface) and then '
+                   "patches. `params.also`: other holes of the same kind, listed in the region, to close the same way now."),
+    "refit_plane": ("`target`: a roof surface. Its plane becomes the least-squares plane through the DSM samples under it; "
+                    "`params.bounds` [xmin, ymin, xmax, ymax] limits the samples. Neighbouring surfaces stay attached."),
+    "set_plane": ("`target`: a roof surface. `params.pitch_deg` (0 to 80), `params.azimuth_deg` (the direction it rises "
+                  "toward, clockwise from north) and `params.height_m` (height above ground at the surface centre); "
+                  "null keeps the current value."),
+    "set_edge_height": ("`target`: an edge id (ridge, hip, valley, eave or step_base). `params.z_m`: its new height above "
+                        "ground. The edge becomes level and the roof surfaces on it are re-fitted through it."),
+    "snap_wall": "`target`: a wall. `params.footprint_edge`: index k of the footprint edge whose line the wall moves to.",
+    "straighten_wall": "`target`: a wall. Its plane becomes vertical through its centre.",
+    "merge_surfaces": "`params.surfaces`: two or more neighbouring surfaces of one kind; they become one plane.",
+    "remove_part": "`target`: a component id other than C1. Its faces are deleted.",
+    "remove_faces": "`params.faces`: face indices listed in the region. They are deleted.",
+    "flip_faces": ("`target`: a surface id (reverses its faces that are wound against the rest) or a component id "
+                   "(reverses all its faces)."),
+    "clean": "No target. Removes faces with no area and faces stored twice; no vertex moves.",
+    "dismiss": ("This region is not a defect (a real step in the roof, a courtyard, roof equipment in the DSM). "
+                "`diagnosis` says why. The region is logged and not shown again."),
+    "rebuild_full": ("`geometry` describes every part of the building. Last resort: its mesh is kept only if it scores "
+                     "above both the pipeline mesh and the current mesh."),
+    "give_up": "`diagnosis` explains what in the inputs prevents a fix. The loop stops with the current mesh.",
+}
+
+_TARGET_ACTIONS = ("close_hole", "refit_plane", "set_plane", "set_edge_height", "snap_wall", "straighten_wall",
+                   "remove_part", "flip_faces")
+_validator = jsonschema.Draft202012Validator(REPAIR_SCHEMA)
+_EMPTY_PARAMS = {k: None for k in PARAMS_SCHEMA["required"]}
+
+
+def parse_repair_action(raw: str) -> dict:
+    try:
+        action = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise RejectedOutput(f"output is not valid JSON: {e.msg} at char {e.pos}") from None
+    errors = sorted(_validator.iter_errors(action), key=lambda e: list(e.path))
+    if errors:
+        e = errors[0]
+        raise RejectedOutput(f"schema violation at {'/'.join(map(str, e.path)) or '(root)'}: {e.message[:200]}")
+    kind = action["action"]
+    if kind in ("give_up", "dismiss") and not (action["diagnosis"] or "").strip():
+        raise RejectedOutput(f"{kind} requires a non-empty diagnosis")
+    if kind == "rebuild_full" and action["geometry"] is None:
+        raise RejectedOutput("rebuild_full requires geometry")
+    if kind in LOCAL_ACTIONS:
+        action["params"] = {**_EMPTY_PARAMS, **(action["params"] or {})}
+        if kind in _TARGET_ACTIONS and not action["target"]:
+            raise RejectedOutput(f"{kind} requires target")
+    return action
+
+
+def check_in_region(action: dict, region: Region) -> None:
+    """Every id the action names must be one the region listed. Raises RejectedOutput."""
+    kind, p = action["action"], action["params"]
+    if kind not in region.actions:
+        raise RejectedOutput(f"{kind} is not an action for this region; its actions are {', '.join(region.actions)}, "
+                             "dismiss and give_up")
+    listed = ", ".join(region.targets) or "none"
+    if kind in _TARGET_ACTIONS and action["target"] not in region.targets:
+        raise RejectedOutput(f"target {action['target']!r} is not part of this region; its parts are {listed}")
+    if p["surface"] is not None and p["surface"] not in region.targets:
+        raise RejectedOutput(f"params.surface {p['surface']!r} is not part of this region; its parts are {listed}")
+    stray = [s for s in p["surfaces"] or [] if s not in region.targets]
+    if stray:
+        raise RejectedOutput(f"params.surfaces names {stray}, not part of this region; its parts are {listed}")
+    stray = [f for f in p["faces"] or [] if f not in region.faces]
+    if stray:
+        raise RejectedOutput(f"params.faces names faces {stray[:10]} outside this region")
+    if p["also"]:
+        if kind != "close_hole":
+            raise RejectedOutput("params.also belongs to close_hole only")
+        stray = [h for h in p["also"] if h not in region.similar]
+        if stray:
+            raise RejectedOutput(f"params.also names {stray}; the other holes of this kind are "
+                                 f"{', '.join(region.similar) or 'none'}")
+
+
+def brief(action: dict) -> str:
+    """One short label of what was asked, for the history."""
+    kind, p = action["action"], action.get("params") or {}
+    if kind in OTHER_ACTIONS:
+        return kind
+    bits = [str(action["target"])] if action.get("target") else []
+    bits += [f"{k}={v}" for k, v in p.items() if v is not None and k != "faces"]
+    if p.get("faces"):
+        bits.append(f"{len(p['faces'])} faces")
+    return f"{kind}({', '.join(bits)})"

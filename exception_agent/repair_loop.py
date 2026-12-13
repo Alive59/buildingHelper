@@ -1,0 +1,360 @@
+"""The repair loop: sub-score -> localize -> hand over one region -> local fix -> re-score.
+
+    pipeline mesh  the plane-fitting pipeline's mesh is always the starting mesh
+    diagnose       GT-free sub-scores (intrinsic.py); the lowest failing one picks the regime,
+                   that regime's localizer (localize.py) finds regions, worst first
+    hand over      one region per step: its measurements, its parts, pictures with it marked
+    decide         the LLM answers with one local fix inside the region, or dismisses it
+    judge          the candidate is re-scored with the same sub-scores; a lower index restores
+                   the previous mesh and the region returns with the failed try
+    last resort    rebuild_full only when no region is left; its mesh must beat the pipeline
+                   mesh and the current mesh on the GT-free index or it is discarded
+    final gate     the gate (faces, watertight, manifold, BMQI against the hidden GT) judges
+                   the last mesh once. Its report goes to outcome.json and never to the LLM.
+
+The harness measures, executes and judges. It never picks a fix: no repair runs unless the
+LLM asked for it by name.
+"""
+import json
+import time
+from collections import defaultdict
+from pathlib import Path
+
+from .actions import RejectedOutput
+from .builder import BuildError, build
+from .config import Limits, RepairBudget
+from .fit import FitParams
+from .gate import Gate
+from .harness import Harness
+from .intrinsic import REGIME_OF, IntrinsicReport, IntrinsicScorer
+from .llm import LLMClient, LLMError
+from .local_fix import FixError, apply_local_fix
+from .localize import Region, localize
+from .mesh import Mesh
+from .prompt import dsm_summary
+from .region_render import region_images
+from .repair_actions import ACTION_HELP, REPAIR_SCHEMA, brief, check_in_region, parse_repair_action
+from .surfaces import SurfaceModel, build_model, weld
+
+GUIDANCE_PATH = Path(__file__).with_name("guidance_repair.md")
+EPS = 1e-6   # an index change below this is no change
+
+
+def repair_system_prompt(threshold: float, max_faces: int, tolerance_m: float,
+                         guidance_path: Path = GUIDANCE_PATH) -> str:
+    scores = (f"- every sub-score at or above {threshold:g}, q_topo exactly 1 (a closed solid has no open edge "
+              f"at all), the face count at most {max_faces}\n"
+              "- q_topo, q_topoR: a closed solid with a sound roof (no open edges, no edge with more than two "
+              "faces, no face wound inward, no roof faces crossing)\n"
+              "- q_fitP: the plan outline of the mesh against the footprint (area overlap and largest gap)\n"
+              f"- q_fitH: roof heights against the DSM, differences up to {tolerance_m:g} m free of charge\n"
+              "- q_semantic: walls vertical; q_reg: no sliver faces\n"
+              "- index: close to the lowest sub-score; an edit is kept when the index does not drop")
+    return (f"{guidance_path.read_text().strip()}\n\n## Scores (fixed; you cannot change them)\n{scores}\n\n"
+            f"## Output JSON schema\n{json.dumps(REPAIR_SCHEMA, ensure_ascii=False)}")
+
+
+class RepairHarness(Harness):
+    def __init__(self, llm: LLMClient, gate: Gate, out_dir: Path, budget: RepairBudget = RepairBudget(),
+                 limits: Limits = Limits(), scorer: IntrinsicScorer | None = None, fit: FitParams = FitParams()):
+        self.llm, self.gate, self.out_dir = llm, gate, Path(out_dir)
+        self.budget, self.limits, self.fit = budget, limits, fit
+        self.score_name = getattr(gate, "score_name", "brice")
+        self.scorer = scorer or IntrinsicScorer(gate.thresholds, fit)
+        self.localizer_errors: list[str] = []
+        self.system = repair_system_prompt(gate.thresholds.intrinsic_min, gate.thresholds.max_faces,
+                                           fit.dsm_tolerance_m)
+
+    # --- one building --------------------------------------------------------
+
+    def run_building(self, building: dict) -> dict:
+        bid = str(building.get("id", "unknown"))
+        bdir = self.out_dir / bid
+        bdir.mkdir(parents=True, exist_ok=True)
+        start = time.monotonic()
+        problem = self._input_problem(building)
+        if problem:
+            result = {"building_id": bid, "outcome": "unrecoverable", "provenance": "agent", "steps": 0,
+                      "seconds": 0.0, "prior_failure_types": [], "summary": problem, "loop": "repair"}
+            (bdir / "outcome.json").write_text(json.dumps(result, indent=2, ensure_ascii=False))
+            return result
+
+        ground = building["ground_z"]
+        current = self._pipeline_mesh(building)
+        report = self.scorer(current, building) if current else None
+        pipeline_report = report
+        provenance = "pipeline" if current else "none"
+        ref_images = self._ref_images(building)
+        digest: list[str] = []
+        tries: dict[str, list[str]] = defaultdict(list)     # region key -> what was tried on it (text)
+        spent: dict[str, int] = defaultdict(int)            # region key -> edits tried (carried out or refused)
+        dismissed: dict[str, dict] = {}
+        set_aside: dict[str, str] = {}
+        counts = defaultdict(int)
+        rebuilds, step, gave_up = 0, 0, None
+        deadline = start + self.budget.max_minutes * 60
+        stop = "step budget exhausted"
+
+        while step < self.budget.max_steps:
+            if time.monotonic() >= deadline:
+                stop = "time budget exhausted"
+                break
+            if report is not None and report.passed:
+                stop = "every GT-free sub-score passes"
+                break
+            model = build_model(current, ground) if current else None
+            regime, region, n_open = (self._next_region(model, report, building, spent, dismissed, set_aside)
+                                      if model else (None, None, 0))
+            if region is None and rebuilds >= self.budget.max_rebuilds:
+                stop = "no region left and the rebuild tries are used"
+                break
+            step += 1
+            t0 = time.monotonic()
+            log = {"step": step, "regime": regime, "region": region.to_dict() if region else None,
+                   "action": None, "error": None, "result": None, "mesh_path": None,
+                   "intrinsic_before": report.to_dict() if report else None}
+            images = list(ref_images)
+            if region:
+                images += region_images(model, bdir / f"step_{step:02d}_region", faces=region.faces,
+                                        vertices=region.vertices, edges=region.edges, labels=region.labels,
+                                        bbox=region.bbox)
+            elif model:
+                images += region_images(model, bdir / f"step_{step:02d}_mesh")
+            user = self._user_prompt(building, model, report, pipeline_report, regime, region, n_open,
+                                     tries.get(region.key, []) if region else [], self._history(digest),
+                                     self.budget.max_steps - step + 1, [label.rstrip(":") for label, _ in images])
+            messages = [{"role": "system", "content": self.system}, {"role": "user", "content": user}]
+            log["prompt"], log["images"] = messages, images
+            try:
+                raw = self.llm.complete(messages, REPAIR_SCHEMA, bid, max(deadline - time.monotonic(), 1.0), images)
+            except LLMError as e:
+                log["error"], log["result"] = f"LLM endpoint failed: {e}", "endpoint_error"
+                self._log(bdir, log, t0)
+                stop = log["error"]
+                counts["endpoint_error"] += 1
+                break
+            log["raw_output"] = raw
+
+            label = "invalid output"
+            try:
+                action = parse_repair_action(raw)
+                log["action"] = action
+                label = brief(action)
+                kind = action["action"]
+                if kind == "give_up":
+                    gave_up = action["diagnosis"]
+                    log["result"] = "give_up"
+                    self._log(bdir, log, t0)
+                    stop = "give_up"
+                    break
+                if kind == "dismiss":
+                    if region is None:
+                        raise RejectedOutput("no region is open, so there is nothing to dismiss")
+                    dismissed[region.key] = {"step": step, "regime": regime, "kind": region.kind,
+                                             "title": region.title, "diagnosis": action["diagnosis"]}
+                    digest.append(f"- step {step}: dismissed [{region.title}] as not a defect")
+                    log["result"] = "dismissed"
+                    counts["dismissed"] += 1
+                    self._log(bdir, log, t0)
+                    continue
+                if kind == "rebuild_full":
+                    if region is not None:
+                        raise RejectedOutput("rebuild_full is available only when no region is left to work on; "
+                                             "a region is open now")
+                    rebuilds += 1
+                    candidate = weld(build(action["geometry"], building["footprint"], ground, self.limits))
+                    notes = [f"rebuilt: {len(action['geometry']['parts'])} parts, {len(candidate.faces)} faces"]
+                else:
+                    if region is None:
+                        raise RejectedOutput("no region is open; the actions now are rebuild_full and give_up")
+                    check_in_region(action, region)
+                    candidate, notes = self._apply(model, action, building)
+            except (RejectedOutput, BuildError, FixError) as e:
+                log["error"], log["result"] = str(e), "rejected"
+                counts["rejected"] += 1
+                if region:
+                    tries[region.key].append(f"step {step}: {label} -> REJECTED: {e}")
+                    spent[region.key] += isinstance(e, FixError)   # a refused edit is a try; a malformed answer is not
+                digest.append(f"- step {step}: {label} -> REJECTED: {e}")
+                self._log(bdir, log, t0)
+                continue
+
+            mesh_path = bdir / f"step_{step:02d}.obj"
+            candidate.write_obj(mesh_path)
+            after = self.scorer(candidate, building)
+            log.update(mesh_path=str(mesh_path), notes=notes, intrinsic_after=after.to_dict())
+            change = _change_text(report, after)
+            if kind == "rebuild_full":
+                bar = max(report.index if report else -1.0, pipeline_report.index if pipeline_report else -1.0)
+                keep = after.index > bar + EPS
+                verdict = "KEPT" if keep else ("DISCARDED: it does not score above the pipeline mesh "
+                                               f"({pipeline_report.index:.3f})" if pipeline_report else "DISCARDED")
+                log["result"] = "kept" if keep else "discarded"
+            else:
+                keep = after.index >= report.index - EPS
+                verdict = "KEPT" if keep else "ROLLED BACK: the index dropped, the mesh is as before"
+                log["result"] = "kept" if keep else "rolled_back"
+                spent[region.key] += 1
+                tries[region.key].append(f"step {step}: {label} -> {verdict.split(':')[0]}; {change}"
+                                         + (f"; {notes[0]}" if notes else ""))
+            counts[log["result"]] += 1
+            digest.append(f"- step {step}: {label}" + (f" on [{region.title}]" if region else "")
+                          + f" -> {verdict}; {change}")
+            if keep:
+                current, report = candidate, after
+                provenance = "agent_rebuild" if kind == "rebuild_full" else (
+                    provenance if provenance == "agent_rebuild" else "agent_local")
+            self._log(bdir, log, t0)
+
+        return self._finish(building, bdir, start, step, stop, current, report, pipeline_report, provenance,
+                            gave_up, digest, dismissed, set_aside, counts)
+
+    # --- pieces --------------------------------------------------------------
+
+    @staticmethod
+    def _pipeline_mesh(building: dict) -> Mesh | None:
+        """The mesh of the pipeline's latest attempt that has one, welded (index clean-up only)."""
+        mesh = None
+        for att in building.get("attempts") or []:
+            path = Path(building.get("_queue_dir", ".")) / att["mesh_path"] if att.get("mesh_path") else None
+            if path and path.exists():
+                m = Mesh.read_obj(path)
+                if m.faces:
+                    mesh = m
+        return weld(mesh) if mesh else None
+
+    def _next_region(self, model: SurfaceModel, report: IntrinsicReport, building: dict, spent: dict,
+                     dismissed: dict, set_aside: dict) -> tuple[str | None, Region | None, int]:
+        """The worst open region of the first failing regime that has one: (regime, region, open
+        regions in that regime). Regions the LLM dismissed, or tried max_tries_per_region times,
+        are not raised again."""
+        for regime in report.regime_order():
+            found = []
+            try:
+                regions = localize(regime, model, building, self.gate.thresholds, self.fit)
+            except Exception as e:   # a localizer that fails on a broken mesh leaves its regime without regions
+                self.localizer_errors.append(f"{building.get('id')}: {regime}: {type(e).__name__}: {e}")
+                regions = []
+            for r in regions:
+                if r.key in dismissed:
+                    continue
+                if spent.get(r.key, 0) >= self.budget.max_tries_per_region:
+                    set_aside.setdefault(r.key, r.title)
+                    continue
+                found.append(r)
+            if found:
+                found.sort(key=lambda r: (spent.get(r.key, 0), -r.severity))   # untried first, then worst
+                return regime, found[0], len(found)
+        return None, None, 0
+
+    def _apply(self, model: SurfaceModel, action: dict, building: dict) -> tuple[Mesh, list[str]]:
+        """Carry out the local fix; with params.also, the same close_hole on the other holes
+        named, found again by position after each edit (ids change when the mesh does)."""
+        try:
+            result = apply_local_fix(model, action, building)
+        except FixError:
+            raise
+        except Exception as e:   # a bug in an edit must not end the run: the LLM is told, the step is logged
+            raise FixError(f"the edit could not be carried out ({type(e).__name__}: {e})") from e
+        mesh, notes = result.mesh, list(result.notes)
+        also = action["params"].get("also") or []
+        if also:
+            anchors = [(hid, model.holes[hid].centroid) for hid in also if hid in model.holes]
+            done = 0
+            for hid, centre in anchors:
+                again = build_model(mesh, model.ground_z)
+                match = min(again.holes.values(), default=None,
+                            key=lambda h: sum((a - b) ** 2 for a, b in zip(h.centroid, centre)))
+                if match is None or sum((a - b) ** 2 for a, b in zip(match.centroid, centre)) > 0.05 ** 2:
+                    notes.append(f"{hid}: not found again after the earlier edits of this step")
+                    continue
+                try:
+                    step = apply_local_fix(again, {**action, "target": match.id}, building)
+                    mesh, done = step.mesh, done + 1
+                except Exception as e:
+                    notes.append(f"{hid}: {e}")
+            notes.append(f"same action carried out on {done} of {len(also)} other holes")
+        return weld(mesh), notes
+
+    def _user_prompt(self, building: dict, model: SurfaceModel | None, report: IntrinsicReport | None,
+                     pipeline_report: IntrinsicReport | None, regime: str | None, region: Region | None,
+                     n_open: int, region_tries: list[str], history: str, steps_left: int,
+                     attached: list[str]) -> str:
+        fp = building["footprint"]
+        height = building.get("height_m")
+        lines = [
+            f"Building: {building['id']}",
+            f"Footprint (edge k runs from vertex k to vertex k+1): {json.dumps(fp)}",
+            f"Footprint bounding box: x {min(p[0] for p in fp):.1f} to {max(p[0] for p in fp):.1f}, "
+            f"y {min(p[1] for p in fp):.1f} to {max(p[1] for p in fp):.1f} (metres, +x east, +y north)",
+            f"{building.get('dsm_label', 'DSM')}: {dsm_summary(building)}",
+            (f"Building height: {height:g} m above ground (source: {building.get('height_source', 'unknown')})"
+             if height is not None else "Building height: not given"),
+            "Images attached below: " + ("; ".join(attached) or "none"),
+            "",
+        ]
+        if report is None:
+            lines += ["There is no pipeline mesh for this building.", ""]
+        else:
+            lines += [f"Current mesh: {report.faces} faces, {len(model.roofs())} roof surfaces, "
+                      f"{len(model.walls())} walls, {len(model.holes)} open loops, {len(model.components)} component(s).",
+                      "Scores of the current mesh (lowest first):", *("  " + s for s in report.lines()),
+                      f"  index {report.index:.3f}" + (f" (the pipeline mesh you started from: {pipeline_report.index:.3f})"
+                                                       if pipeline_report else ""), ""]
+        if region:
+            low = ", ".join(f"{k} {v:.2f}" for k, v in report.failing() if REGIME_OF[k] == regime)
+            lines += [f"Regime this step: {regime} ({low}). {n_open} region(s) open in it; this is the worst:",
+                      f"REGION: {region.title}", *region.lines, "",
+                      "Parts you may name: " + (", ".join(region.targets) or "none"),
+                      "Actions for this region:",
+                      *(f"- {a}: {ACTION_HELP[a]}" for a in region.actions + ["dismiss", "give_up"]), ""]
+            if region_tries:
+                lines += ["Earlier tries on this region:", *("- " + t for t in region_tries), ""]
+        else:
+            bar = (f" It must score above {max(report.index, pipeline_report.index):.3f} on the index or it is discarded."
+                   if report and pipeline_report else "")
+            lines += ["No region is open: every region the localizers found is fixed, dismissed or set aside.",
+                      "Actions now:", f"- rebuild_full: {ACTION_HELP['rebuild_full']}{bar}",
+                      f"- give_up: {ACTION_HELP['give_up']}", ""]
+        lines += ["Your steps so far:", history or "- none yet", "",
+                  f"Steps left including this one: {steps_left}", "Answer with one JSON object."]
+        return "\n".join(lines)
+
+    def _finish(self, building, bdir, start, steps, stop, current, report, pipeline_report, provenance,
+                gave_up, digest, dismissed, set_aside, counts) -> dict:
+        """The final gate: once, on the last mesh, hidden from the LLM."""
+        result = {"building_id": str(building.get("id")), "loop": "repair", "steps": steps, "stopped_by": stop,
+                  "provenance": provenance,
+                  "prior_failure_types": [k for k, _ in pipeline_report.failing()] if pipeline_report else ["no mesh"],
+                  "intrinsic_start": pipeline_report.to_dict() if pipeline_report else None,
+                  "intrinsic_end": report.to_dict() if report else None,
+                  "step_results": dict(counts), "dismissed": list(dismissed.values()),
+                  "localizer_errors": [e for e in self.localizer_errors if e.startswith(f"{building.get('id')}: ")],
+                  "set_aside": list(set_aside.values())}
+        if current is None:
+            result.update(outcome="human_review", summary="no mesh: the pipeline gave none and no rebuild was kept")
+        else:
+            final_path = bdir / "final.obj"
+            current.write_obj(final_path)
+            gate = self.gate.evaluate(current, building)
+            result.update(outcome="accepted" if gate.passed else "human_review", mesh_path=str(final_path),
+                          final_gate=gate.to_dict())
+            if gate.passed:
+                result["retrain_candidate"] = {"reviewed": False}
+            result["summary"] = (f"{stop} after {steps} steps. Steps:\n" + ("\n".join(digest) or "- none")
+                                 if steps else f"{stop}: the pipeline mesh went to the final gate without a step")
+        if gave_up:
+            result["diagnosis"] = gave_up
+        if result["outcome"] == "human_review":
+            result["human_agrees"] = None
+        result["seconds"] = round(time.monotonic() - start, 2)
+        (bdir / "outcome.json").write_text(json.dumps(result, indent=2, ensure_ascii=False))
+        return result
+
+
+def _change_text(before: IntrinsicReport | None, after: IntrinsicReport) -> str:
+    if before is None:
+        return f"index {after.index:.3f}"
+    moved = [f"{k} {before.subscores.get(k, float('nan')):.2f} -> {v:.2f}" for k, v in after.subscores.items()
+             if abs(v - before.subscores.get(k, v)) >= 0.005 or k not in before.subscores]
+    return f"index {before.index:.3f} -> {after.index:.3f}" + (f" ({', '.join(moved)})" if moved else " (no sub-score moved)")

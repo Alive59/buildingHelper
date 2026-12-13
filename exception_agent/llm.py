@@ -32,7 +32,8 @@ class StubLLM:
         i = self.cursor.get(building_id, 0)
         self.cursor[building_id] = i + 1
         if i >= len(steps):
-            return json.dumps({"action": "give_up", "reason": "stub script exhausted", "target": None,
+            return json.dumps({**{k: None for k in schema.get("required", ())},
+                               "action": "give_up", "reason": "stub script exhausted", "target": None,
                                "geometry": None, "diagnosis": "stub LLM has no further scripted step"})
         step = steps[i]
         return step if isinstance(step, str) else json.dumps(step)

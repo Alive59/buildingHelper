@@ -1,3 +1,4 @@
 jsonschema
 pillow  # Taito kit importer (GeoTIFF)
 numpy
+shapely  # repair loop: fit to the footprint (q_fitP)

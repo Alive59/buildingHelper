@@ -48,8 +48,11 @@ def read_steps(case_dir: Path) -> list[dict]:
 
 
 def step_status(s: dict) -> str:
-    """gated | give_up | invalid_output | rejected | endpoint_error"""
+    """gated | give_up | invalid_output | rejected | endpoint_error; the repair loop adds
+    kept | rolled_back | discarded | dismissed."""
     err = s.get("error") or ""
+    if s.get("result"):  # repair loop
+        return "invalid_output" if s["result"] == "rejected" and not s.get("action") else s["result"]
     if err.startswith(ENDPOINT_ERROR):
         return "endpoint_error"
     if s.get("gate") is not None:
@@ -89,6 +92,9 @@ def _action_label(action: dict | None) -> str:
     if not action:
         return ""
     kind = action.get("action", "?")
+    if "params" in action and kind != "rebuild_full":  # repair loop
+        from .repair_actions import brief
+        return brief(action)
     if kind == "fix_part":
         return f"fix_part({action.get('target')})"
     if kind == "rebuild_full":
@@ -104,6 +110,10 @@ def summarize_step(case_id: str, s: dict) -> dict:
     prompt = s.get("prompt") or []
     raw = s.get("raw_output")
     score_name, score, subs = gate_score(gate)
+    after, before = s.get("intrinsic_after") or {}, s.get("intrinsic_before") or {}
+    if after:  # repair loop: the GT-free index of the candidate
+        score_name, score, subs = "index", after.get("index"), after.get("subscores") or {}
+    region = s.get("region") or {}
     return {
         "case": case_id, "step": s.get("step"), "status": step_status(s),
         "action": _action_label(action), "reason": action.get("reason") or "",
@@ -117,6 +127,8 @@ def summarize_step(case_id: str, s: dict) -> dict:
         "images": len(s.get("images") or []),
         "raw_chars": None if raw is None else len(raw),
         "seconds": s.get("seconds"),
+        "regime": s.get("regime") or "", "region": region.get("title") or "",
+        "index_before": before.get("index"), "notes": "; ".join(s.get("notes") or []),
     }
 
 
@@ -126,7 +138,18 @@ def summarize_case(case_dir: Path, steps: list[dict]) -> dict:
     rows = [summarize_step(case_dir.name, s) for s in steps]
     status = Counter(r["status"] for r in rows)
     scores = [r["score"] for r in rows if r["score"] is not None]
+    final = outcome.get("final_gate") or {}
+    start, end = outcome.get("intrinsic_start") or {}, outcome.get("intrinsic_end") or {}
+    if start:  # repair loop: the index of the pipeline mesh and of the last mesh
+        scores = [start.get("index"), end.get("index")]
     return {
+        "provenance": outcome.get("provenance", ""),
+        "kept": status["kept"], "rolled_back": status["rolled_back"] + status["discarded"],
+        "dismissed": status["dismissed"],
+        "start_index": start.get("index"), "end_index": end.get("index"),
+        "start_failing": ",".join(start.get("failing") or []), "end_failing": ",".join(end.get("failing") or []),
+        "final_gate": ("" if not final else "pass" if final.get("passed") else "fail: " + "; ".join(gate_failures(final))),
+        "final_score": gate_score(final)[1],
         "case": case_dir.name,
         "outcome": outcome.get("outcome", "missing"),
         "stopped_by": outcome.get("stopped_by") or "",
@@ -135,9 +158,9 @@ def summarize_case(case_dir: Path, steps: list[dict]) -> dict:
         "prior_failures": ",".join(outcome.get("prior_failure_types") or []),
         "gated": status["gated"], "invalid_output": status["invalid_output"],
         "rejected": status["rejected"], "endpoint_error": status["endpoint_error"],
-        "score_name": next((r["score_name"] for r in rows if r["score_name"]), ""),
+        "score_name": "index" if start else next((r["score_name"] for r in rows if r["score_name"]), ""),
         "first_score": scores[0] if scores else None,
-        "best_score": max(scores) if scores else None,
+        "best_score": max(x for x in scores if x is not None) if any(x is not None for x in scores) else None,
         "actions": " > ".join(r["action"] or r["status"] for r in rows),
         "final": (outcome.get("diagnosis") or outcome.get("summary") or outcome.get("mesh_path") or "")
                  .splitlines()[0] if outcome else "",
@@ -173,6 +196,15 @@ def analyze(run_dir: Path) -> dict:
 CASE_COLS = ["case", "outcome", "stopped_by", "steps", "gated", "invalid_output", "rejected",
              "endpoint_error", "score_name", "first_score", "best_score", "prior_failures", "actions"]
 STEP_COLS = ["case", "step", "status", "action", "gate_passed", "score", "failures", "error", "seconds"]
+# Repair loop: one region per step, kept or rolled back on the GT-free index; the gate runs once at the end.
+REPAIR_CASE_COLS = ["case", "outcome", "provenance", "stopped_by", "steps", "kept", "rolled_back", "dismissed",
+                    "rejected", "invalid_output", "start_index", "end_index", "start_failing", "end_failing",
+                    "final_score", "final_gate"]
+REPAIR_STEP_COLS = ["case", "step", "regime", "region", "action", "status", "index_before", "score", "error", "seconds"]
+
+
+def is_repair(result: dict) -> bool:
+    return any(c.get("start_index") is not None or c.get("final_gate") for c in result["cases"])
 
 
 def _cell(v, width: int = 80) -> str:
@@ -212,6 +244,8 @@ def case_markdown(case: dict, raw_steps: list[dict]) -> str:
     for s in raw_steps:
         row = summarize_step(case["case"], s)
         out += [f"## Step {s.get('step')}: {row['action'] or row['status']}", ""]
+        if row["region"]:
+            out += [f"**Regime:** {row['regime']}. **Region:** {row['region']}", ""]
         for m in s.get("prompt") or []:
             if m.get("role") == "system":
                 if not system_shown:
@@ -228,6 +262,11 @@ def case_markdown(case: dict, raw_steps: list[dict]) -> str:
             out += [f"**Error:** {row['error']}", ""]
         if row["repair"]:
             out += [f"**Repair:** {row['repair']}", ""]
+        if s.get("result"):
+            out += [f"**Result:** {row['status']}"
+                    + (f"; index {row['index_before']} -> {row['score']}" if row["score"] is not None else ""), ""]
+        if row["notes"]:
+            out += [f"**What the code did:** {row['notes']}", ""]
         if s.get("gate") is not None:
             verdict = "PASS" if s["gate"].get("passed") else "FAIL: " + (row["failures"] or "?")
             out += [f"**Gate:** {verdict}", ""]
@@ -252,8 +291,8 @@ def report_markdown(result: dict) -> str:
         out += [f"- **{k}**: {json.dumps(info[k]) if isinstance(info[k], dict) else info[k]}"
                 for k in keys if k in info] + [""]
     out += ["## Totals", "", *(f"- **{k}**: {v}" for k, v in totals.items()), "",
-            "## Cases", "", md_table(result["cases"], CASE_COLS), "",
-            "## Steps", "", md_table(result["steps"], STEP_COLS), "",
+            "## Cases", "", md_table(result["cases"], REPAIR_CASE_COLS if is_repair(result) else CASE_COLS, 120), "",
+            "## Steps", "", md_table(result["steps"], REPAIR_STEP_COLS if is_repair(result) else STEP_COLS), "",
             "Full prompts, raw outputs and gate reports per case: "
             + ", ".join(f"[{c['case']}](cases/{c['case']}.md)" for c in result["cases"]), ""]
     return "\n".join(out)
@@ -286,7 +325,7 @@ def main(argv: list[str] | None = None) -> None:
         write_outputs(result, out)
     if not result["cases"]:
         raise SystemExit(f"no case folders found in {a.run}")
-    print(md_table(result["cases"], CASE_COLS[:11]))
+    print(md_table(result["cases"], REPAIR_CASE_COLS if is_repair(result) else CASE_COLS[:11], 60))
     print(f"\nvalid output rate {result['totals']['valid_output_rate']}; wrote {out}/report.md, "
           "cases.csv, steps.csv, cases/*.md")
 

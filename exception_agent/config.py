@@ -9,12 +9,23 @@ class GateThresholds:
     # BMQI defines no pass mark. Its samples put good models at 0.97+ and models with one
     # planted defect at 0.08-0.74, so 0.8 sits between them. A guess: tune on real cases.
     bmqi_min: float = 0.8
+    # Pass mark of each GT-free sub-score in the repair loop (intrinsic.py). Same guess as bmqi_min.
+    intrinsic_min: float = 0.8
 
 
 @dataclass(frozen=True)
 class Budget:
     max_steps: int = 5
     max_minutes: float = 10.0
+
+
+@dataclass(frozen=True)
+class RepairBudget:
+    """The repair loop spends one step per region (a hole, a plane, a wall), so it needs more."""
+    max_steps: int = 20
+    max_minutes: float = 15.0
+    max_tries_per_region: int = 2   # tries that were rejected or rolled back before a region is set aside
+    max_rebuilds: int = 2
 
 
 @dataclass(frozen=True)

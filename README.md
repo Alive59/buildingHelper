@@ -19,7 +19,7 @@ python -m exception_agent --queue examples/queue --out runs/llm --llm openai --b
 python -m pytest -q
 ```
 
-Requires Python 3.11+, `jsonschema` and `numpy`. Use `--json-mode object|none` if the
+Requires Python 3.11+, `jsonschema` and `numpy`; the repair loop also needs `shapely`. Use `--json-mode object|none` if the
 server does not support JSON-schema output; the harness validates either way.
 
 ## Real cases
@@ -96,6 +96,43 @@ python -m exception_agent.rescore runs/qwen12 --scorer bmqi --cases <cases_dir>
 writes `runs/qwen12/rescore_bmqi/rescore.md` (per case: pipeline mesh score,
 best agent step, first step the gate would accept) and `rescore.csv` (per mesh).
 
+## Repair loop (default for the server run)
+
+`server_run` runs the repair loop unless `--loop legacy` is given (`python -m exception_agent --loop repair`
+for a queue). Per building:
+
+1. Start from the pipeline (plane-fitting) mesh, the entry's prior attempt.
+2. Score it without the GT: BMQI's intrinsic sub-scores `q_topo`, `q_topoR`, `q_semantic`, `q_reg`,
+   the fit to the inputs `q_fitP` (plan outline vs footprint) and `q_fitH` (top surface vs DSM samples,
+   beyond `--dsm-tolerance`, default 1.0 m), and `q_faces` (face limit). The index is their soft minimum.
+3. The lowest failing sub-score picks the regime: topology, position, geometry, walls, regularity, face
+   budget. A sub-score fails below `intrinsic_min = 0.8`; `q_topo` and `q_faces` fail below 1.
+4. The localizer of that regime lists concrete defects (hole, crack, open run, over-shared edges,
+   inverted faces, separate part, footprint not covered, wall outside the footprint, roof surface off
+   the DSM, leaning wall, sliver faces). The worst one goes to the LLM with its numbers, the named
+   surfaces and edges around it, and pictures with the region marked.
+5. The LLM answers one local fix on that region (`close_hole`, `refit_plane`, `set_plane`,
+   `set_edge_height`, `snap_wall`, `straighten_wall`, `merge_surfaces`, `remove_part`, `remove_faces`,
+   `flip_faces`, `clean`), or `dismiss` (not a defect), or `give_up`. The harness never edits by itself.
+6. The edit is re-scored: kept if the index did not drop, rolled back otherwise. A region is set aside
+   after `max_tries_per_region` edits (2).
+7. `rebuild_full` is offered only when no region is left and a sub-score still fails; it is kept only
+   if it beats both the pipeline mesh and the current mesh (at most `max_rebuilds`, 2).
+8. The final mesh goes once to the gate (faces, watertight, manifold, BMQI vs GT). The LLM never sees
+   the gate or any GT-based number; the result is in `outcome.json` under `final_gate`.
+
+```bash
+python -m exception_agent.calibrate <queue_dir>
+```
+
+prints, without the LLM, the GT-free sub-scores of the pipeline mesh and of the GT mesh of every case,
+the first regime, the DSM and footprint residuals, and the gate BMQI of the pipeline mesh. Use it to
+check the pass mark and the DSM tolerance on a new case set.
+
+`analyze` shows for a repair run, per case: provenance (`pipeline`, `agent_local`, `agent_rebuild`),
+edits kept / rolled back / dismissed, the index at start and end, the sub-scores still failing and the
+final gate; per step: regime, region, action, result and the sub-scores that moved.
+
 ## Layout
 
 | file | role |
@@ -115,6 +152,15 @@ best agent step, first step the gate would accept) and `rescore.csv` (per mesh).
 | `bmqi_score.py` | BMQI (mesh only) as the gate score |
 | `rescore.py` | re-score a finished run's meshes with another scorer |
 | `config.py` | thresholds, budget, limits (frozen) |
+| `repair_loop.py`, `guidance_repair.md` | repair loop: pipeline mesh first, one region per step, re-score, keep or roll back, hidden final gate |
+| `intrinsic.py` | GT-free sub-scores and index, regime order |
+| `fit.py` | `q_fitP`, `q_fitH`: fit of a mesh to the footprint and the DSM samples |
+| `surfaces.py` | mesh → named roof surfaces, walls, edges, holes, parts |
+| `localize.py` | per regime: concrete defect regions, worst first |
+| `repair_actions.py` | schema and region check of the repair loop's actions |
+| `local_fix.py` | the local fix actions (plane edit → vertex re-solve) |
+| `region_render.py` | pictures of the mesh with the region marked |
+| `calibrate.py` | GT-free sub-scores of pipeline and GT meshes, no LLM |
 
 ## Input and output
 

@@ -105,7 +105,7 @@ def test_one_command_run_against_an_openai_endpoint(tmp_path, cases):
     try:
         server_run.main(["--cases", str(cases), "--queue", str(tmp_path / "data/queue12"),
                          "--out", str(tmp_path / "runs/qwen12"), "--base-url", srv.url, "--model", "qwen-test",
-                         "--extra-body", '{"chat_template_kwargs": {"enable_thinking": false}}', "--scorer", "stub"])
+                         "--extra-body", '{"chat_template_kwargs": {"enable_thinking": false}}', "--scorer", "stub", "--loop", "legacy"])
     finally:
         srv.close()
     run = tmp_path / "runs/qwen12"

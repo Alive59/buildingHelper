@@ -21,7 +21,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from .config import Budget
+from .config import Budget, RepairBudget
 from .gate import SCORERS, make_gate
 from .harness import Harness
 from .import_cases import import_case
@@ -128,19 +128,31 @@ def run(a: argparse.Namespace) -> Path:
         llm = OpenAICompatLLM(a.base_url, a.model, a.api_key, a.json_mode, max_tokens=a.max_tokens,
                               vision=not a.no_vision, extra_body=a.extra_body)
     gate = make_gate(a.scorer, a.score_min)
-    budget = Budget(a.steps, a.minutes)
+    repair = a.loop == "repair"
+    default = RepairBudget() if repair else Budget()
+    steps, minutes = a.steps or default.max_steps, a.minutes or default.max_minutes
+    budget = RepairBudget(steps, minutes) if repair else Budget(steps, minutes)
     info = {"started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cases": ids,
             "llm": a.llm, "model": a.model if a.llm == "openai" else "stub",
             "base_url": a.base_url if a.llm == "openai" else None,
             "json_mode": a.json_mode, "vision": not a.no_vision, "extra_body": a.extra_body,
             "max_tokens": a.max_tokens, "budget": {"steps": budget.max_steps, "minutes": budget.max_minutes},
-            "gt_reference": not a.no_gt, "kit": a.kit, "dsm": "measured" if a.kit == "taito" else a.dsm, "scorer": a.scorer,
+            "loop": a.loop, "gt_reference": not a.no_gt, "kit": a.kit, "dsm": "measured" if a.kit == "taito" else a.dsm, "scorer": a.scorer,
             "score": {"name": gate.score_name, "min": gate.score_min}, "git_commit": git_commit(),
             "python": platform.python_version(), "host": platform.node()}
 
     print(f"[3/4] running the harness into {a.out}", flush=True)
     t0 = time.monotonic()
-    summary = Harness(llm, gate, a.out, budget).run_queue(a.queue)
+    if repair:
+        from .fit import FitParams
+        from .repair_loop import RepairHarness
+        fit = FitParams(dsm_tolerance_m=a.dsm_tolerance)
+        info["fit"] = {"dsm_tolerance_m": fit.dsm_tolerance_m, "intrinsic_min": gate.thresholds.intrinsic_min}
+        harness = RepairHarness(llm, gate, a.out, budget, fit=fit)
+        info["intrinsic_mode"] = harness.scorer.mode
+    else:
+        harness = Harness(llm, gate, a.out, budget)
+    summary = harness.run_queue(a.queue)
     info.update(finished=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                 wall_seconds=round(time.monotonic() - t0, 1), summary=summary)
     shutil.copytree(a.queue, a.out / "queue", dirs_exist_ok=True)
@@ -171,8 +183,14 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--no-vision", action="store_true", help="do not send images to the LLM")
     p.add_argument("--extra-body", type=json.loads, default={},
                    help='JSON merged into each request, e.g. \'{"chat_template_kwargs": {"enable_thinking": false}}\'')
-    p.add_argument("--steps", type=int, default=Budget.max_steps)
-    p.add_argument("--minutes", type=float, default=Budget.max_minutes)
+    p.add_argument("--loop", choices=["repair", "legacy"], default="repair",
+                   help="repair: sub-score -> localize -> one region -> local fix -> re-score, final gate hidden "
+                        "(default); legacy: the earlier rebuild_full / fix_part loop gated every step")
+    p.add_argument("--steps", type=int, help=f"default {RepairBudget.max_steps} (repair) or {Budget.max_steps} (legacy)")
+    p.add_argument("--minutes", type=float,
+                   help=f"default {RepairBudget.max_minutes:g} (repair) or {Budget.max_minutes:g} (legacy)")
+    p.add_argument("--dsm-tolerance", type=float, default=1.0,
+                   help="repair loop: height difference to the DSM that q_fitH leaves uncharged, metres")
     p.add_argument("--scorer", choices=SCORERS, default="bmqi",
                    help="gate score: stub placeholder, bmqi (vs hidden GT mesh) or bmqi-noref")
     p.add_argument("--score-min", type=float, help="override the score threshold")
