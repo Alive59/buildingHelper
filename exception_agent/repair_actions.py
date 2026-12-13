@@ -65,10 +65,13 @@ ACTION_HELP = {
                         "ground. The edge becomes level and the roof surfaces on it are re-fitted through it."),
     "clip_to_footprint": ("No target. Every vertex of the mesh in this area moves to the nearest point of the footprint "
                           "outline; roof vertices slide on their roof plane, so the roof keeps its slope and ends at "
-                          "the outline. For an overhang, a wall that stands too far out, a mesh that is shifted."),
+                          "the outline. Where no vertex stands in the area (an edge cuts across a footprint corner) that "
+                          "edge gets a new vertex, which goes to the corner. For an overhang, a wall that stands too "
+                          "far out, a mesh that is shifted."),
     "extend_to_footprint": ("No target. The vertices of the mesh outline along this area move out to the footprint "
-                            "outline, at the height they have. For a wall that stands too far in. It cannot add a "
-                            "missing wing of the building."),
+                            "outline, at the height they have. Where the outline runs straight past a footprint corner "
+                            "it gets a new vertex there, which goes out to the corner. For a wall that stands too far "
+                            "in. It cannot add a missing wing of the building."),
     "snap_wall": "`target`: a wall. `params.footprint_edge`: index k of the footprint edge whose line the wall moves to.",
     "straighten_wall": "`target`: a wall. Its plane becomes vertical through its centre.",
     "merge_surfaces": "`params.surfaces`: two or more neighbouring surfaces of one kind; they become one plane.",

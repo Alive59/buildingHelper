@@ -93,6 +93,16 @@ class StandInGate:
         ]
 
 
+def structure_defects(mesh: Mesh) -> dict:
+    """What the watertight and manifold checks count, without a reference mesh: open edges,
+    edges with more than two faces, faces with a repeated corner, edges that two faces run
+    the same way. All zero on a mesh those two checks take."""
+    tight, manifold = StandInGate._topology(mesh)
+    return {"open_edges": tight.value, "non_manifold_edges": manifold.data["non_manifold_edges"],
+            "degenerate_faces": manifold.data["degenerate_faces"],
+            "inconsistent_edges": manifold.data["inconsistent_edges"]}
+
+
 # --- Milestone 1: gate report -> short failure reasons for the LLM ---------------
 
 def _faces(c: Check) -> str:

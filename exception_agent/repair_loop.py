@@ -46,7 +46,8 @@ def repair_system_prompt(threshold: float, max_faces: int, tolerance_m: float, f
     scores = (f"- every sub-score at or above {threshold:g}, q_topo exactly 1 (a closed solid has no open edge "
               f"at all), the face count at most {max_faces}\n"
               "- q_topo, q_topoR: a closed solid with a sound roof (no open edges, no edge with more than two "
-              "faces, no face wound inward, no roof faces crossing)\n"
+              "faces, no face wound inward, no roof faces crossing). An edit on a region that is not a "
+              "topology region is undone when it leaves more such edges than before\n"
               "- q_fitP: the plan outline of the mesh against the footprint (area overlap and largest gap)\n"
               "- q_fitH: roof heights against the DSM: the mean height error of the mesh as a share of the error "
               f"a flat box at the median height would have; it passes at {100 * flat_share:.0f} % or less"
@@ -206,7 +207,7 @@ class RepairHarness(Harness):
                     if pipeline_report else "DISCARDED")
                 log["result"] = "kept" if keep else "discarded"
             else:
-                why_not = _no_gain(report, after, model, build_model(candidate, ground))
+                why_not = _no_gain(report, after, model, build_model(candidate, ground), regime)
                 keep = why_not is None
                 verdict = "KEPT" if keep else f"ROLLED BACK: {why_not}, the mesh is as before"
                 log["result"] = "kept" if keep else "rolled_back"
@@ -414,13 +415,23 @@ def defect_count(model: SurfaceModel) -> int:
             + sum(len(s.inverted_faces) for s in model.surfaces.values()))
 
 
-def _no_gain(before: IntrinsicReport, after: IntrinsicReport, model: SurfaceModel, model_after: SurfaceModel) -> str | None:
+def _structure(report: IntrinsicReport) -> int:
+    return sum((report.data.get("q_topo") or {}).values())
+
+
+def _no_gain(before: IntrinsicReport, after: IntrinsicReport, model: SurfaceModel, model_after: SurfaceModel,
+             regime: str | None = None) -> str | None:
     """Why a local edit is not kept, or None when it is: the index must not drop, no sub-score
     that passed may fail, and something must be gained, a sub-score that rose or a counted
     defect that went away. An edit that changes the mesh without any gain is undone too, so the
     mesh does not drift on moves no score can see."""
     if after.index < before.index - DROP:
         return "the index dropped"
+    more = _structure(after) - _structure(before)
+    if more > 0 and regime != "topology":
+        # Only an edit on a topology region may open the mesh on the way (remove, then close).
+        return (f"the edit left {more} more open, over-shared or wrongly wound edges than before "
+                f"({_structure(before)} -> {_structure(after)})")
     if after.index >= before.index + GAIN:
         return None                     # a clear gain, even where a passing sub-score (the face count) now fails
     lost = [k for k, v in after.subscores.items()

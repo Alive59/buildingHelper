@@ -121,11 +121,14 @@ for a queue). Per building:
    `flip_faces`, `clean` (faces with no area are taken out and their neighbours re-stitched),
    `clip_to_footprint` (the part of the mesh that overhangs the footprint is pulled back to the
    footprint outline), `extend_to_footprint` (the mesh outline is pushed out over a part of the
-   footprint it does not cover)), or `dismiss` (not a defect), or `give_up`. The harness never edits by itself.
+   footprint it does not cover; both cut an edge where no vertex stands in the area)), or `dismiss` (not a defect), or `give_up`. The harness never edits by itself.
 6. The edit is re-scored and kept only if it gains something: the index did not drop, no sub-score
    that passed now fails, and a sub-score rose, a counted defect (open edge, over-shared edge,
    degenerate or inverted face) went away, or a term of `q_fitP` (area, distance) rose by more than
-   the other sub-scores lost. Otherwise it is rolled back. Position regions come in the order of
+   the other sub-scores lost. Otherwise it is rolled back. `q_topo` is held below 1 while the mesh
+   has anything the final gate's watertight and manifold checks count (open edge, edge with more than
+   two faces, repeated corner, two faces wound against each other), and an edit outside the topology
+   regime that adds one is rolled back. Position regions come in the order of
    what holds `q_fitP`: the farthest piece first when the distance term is the lower one. A region is set aside after
    `max_tries_per_region` edits (2).
 7. `rebuild_full` is offered only when no region is left and a sub-score still fails; it is kept only

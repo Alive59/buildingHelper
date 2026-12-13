@@ -458,3 +458,57 @@ def test_collapse_degenerate_restitches_the_neighbours():
         for i in range(3):
             edges[frozenset((f[i], f[(i + 1) % 3]))] = edges.get(frozenset((f[i], f[(i + 1) % 3])), 0) + 1
     assert edges[frozenset((0, 2))] == 2 and edges[frozenset((2, 1))] == 2 and frozenset((0, 1)) not in edges
+
+
+def test_clip_and_extend_cut_an_edge_where_no_vertex_stands_in_the_area():
+    from exception_agent.footprint_fix import clip_to_footprint, extend_to_footprint
+    from exception_agent.repair_loop import defect_count
+    # the mesh outline runs straight across a concave corner of the footprint: 2 m2 outside, no vertex in it
+    fp = [[0, 0], [10, 0], [10, 10], [5, 10], [5, 5], [0, 5]]
+    mesh = build(spec("flat", 0.0), [[0, 0], [10, 0], [10, 10], [5, 10], [5, 7], [3, 5], [0, 5]], 0.0)
+    building = {"id": "b", "footprint": fp, "ground_z": 0.0}
+    before, data = fit_position(mesh, building)
+    region = next(r for r in localize("position", build_model(mesh, 0.0), building, GateThresholds(), FitParams())
+                  if r.kind == "outside_footprint")
+    out, notes = clip_to_footprint(build_model(mesh, 0.0), building, region.shape)
+    after, data2 = fit_position(out, building)
+    assert "got a new vertex" in notes[0] and after > 0.95 and data2["outside_m2"] < 0.1 < data["outside_m2"]
+    assert defect_count(build_model(out, 0.0)) == 0
+    # and across a convex corner: 2 m2 of the footprint not covered, no vertex to push out
+    fp = [[0, 0], [10, 0], [10, 10], [0, 10]]
+    mesh = build(spec("flat", 0.0), [[0, 0], [10, 0], [10, 8], [8, 10], [0, 10]], 0.0)
+    building = {"id": "b", "footprint": fp, "ground_z": 0.0}
+    before, data = fit_position(mesh, building)
+    region = next(r for r in localize("position", build_model(mesh, 0.0), building, GateThresholds(), FitParams())
+                  if r.kind == "uncovered_footprint")
+    out, notes = extend_to_footprint(build_model(mesh, 0.0), building, region.shape)
+    after, data2 = fit_position(out, building)
+    assert "got a new vertex" in notes[0] and after > 0.95 and data2["uncovered_m2"] < 0.1
+    assert defect_count(build_model(out, 0.0)) == 0
+
+
+def test_q_topo_stays_below_one_while_the_gate_would_count_a_structure_defect():
+    b = {"id": "b", "footprint": FP, "ground_z": 0.0, "dsm_samples": DSM}
+    sound = IntrinsicScorer(GateThresholds())(GABLE, b)
+    assert sum(sound.data["q_topo"].values()) == 0
+    faces = list(GABLE.faces)
+    a, c, d = faces[0]
+    flipped = Mesh(GABLE.vertices, [(a, d, c)] + faces[1:])            # one face wound against its neighbours
+    rep = IntrinsicScorer(GateThresholds())(flipped, b)
+    assert rep.data["q_topo"]["inconsistent_edges"] > 0 and rep.subscores["q_topo"] < 1.0
+    assert "q_topo" in [k for k, _ in rep.failing()]
+    assert make_gate("stub").evaluate(flipped, b).passed is False
+
+
+def test_an_edit_outside_topology_may_not_leave_new_structure_defects():
+    from exception_agent.repair_loop import _no_gain
+    whole = build_model(GABLE, 0.0)
+
+    def rep(n, **subs):
+        r = _report(**subs)
+        r.data["q_topo"] = {"open_edges": n, "non_manifold_edges": 0, "degenerate_faces": 0, "inconsistent_edges": 0}
+        return r
+    why = _no_gain(rep(0), rep(3, q_fitP=0.75), whole, whole, "position")
+    assert "3 more open" in why
+    assert _no_gain(rep(0), rep(3, q_fitP=0.75), whole, whole, "topology") is None
+    assert _no_gain(rep(3), rep(3, q_fitP=0.75), whole, whole, "position") is None

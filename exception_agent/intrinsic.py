@@ -3,7 +3,10 @@
 The repair loop is steered by these alone; nothing here reads the reference mesh.
 
   topology    q_topo, q_topoR   BMQI's intrinsic closed-solid and roof-topology scores
-                                (watertight and manifold live here, not in a separate gate)
+                                (watertight and manifold live here, not in a separate gate:
+                                q_topo is held below 1 while the mesh has an open edge, an
+                                edge with more than two faces or two faces wound against
+                                each other, which is what the final gate counts)
   position    q_fitP            mesh against the footprint (fit.py)
   geometry    q_fitH            roof against the DSM (fit.py)
   walls       q_semantic        BMQI: wall lean
@@ -149,6 +152,16 @@ class IntrinsicScorer:
             if height is not None:
                 subs["q_fitH"] = height
         n = len(mesh.faces)
+        if n:
+            # The final gate takes no open edge, no edge with more than two faces and no two
+            # faces wound against each other. BMQI's q_topo can stay at 1 with a few of those,
+            # so q_topo is held below 1 while any is left: the loop must not stop on such a mesh.
+            from .gate import structure_defects
+            counts = structure_defects(mesh)
+            data["q_topo"] = counts
+            if sum(counts.values()):
+                share = sum(counts.values()) / max(1.5 * n, 1.0)          # a closed triangle mesh has 1.5 edges a face
+                subs["q_topo"] = min(subs.get("q_topo", 1.0), score_from_defect(min(share, 1.0)), 0.9999)
         subs["q_faces"] = 1.0 if n <= th.max_faces else th.max_faces / n
         subs = {k: round(float(v), 4) for k, v in subs.items()}
         return IntrinsicReport(subs, soft_min(subs.values()), n, th.max_faces, th.intrinsic_min, self.mode, data)
