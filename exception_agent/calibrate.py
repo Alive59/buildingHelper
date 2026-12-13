@@ -136,7 +136,7 @@ def main(argv: list[str] | None = None) -> None:
     print(md_table(rows, OFFSET_COLS, 40))
     shape = shape_rows(a.queue, scorer.fit)
     print(f"\nRoof shape: |mesh top - DSM| after each mesh's own offset is removed, for the pipeline mesh, the GT mesh and "
-          "a flat box at the median DSM height. relief_m = DSM 95th minus 5th percentile under the mesh; flat_box_m = mean error of a flat roof at the median DSM height over the same samples; share_of_flat_box = mean error / flat_box_m (q_fitH passes at {scorer.fit.flat_share_pass:g} or less).\n")
+          f"a flat box at the median DSM height. relief_m = DSM 95th minus 5th percentile under the mesh; flat_box_m = mean error of a flat roof at the median DSM height over the same samples; share_of_flat_box = mean error / flat_box_m (q_fitH passes at {scorer.fit.flat_share_pass:g} or less).\n")
     print(md_table(shape, SHAPE_COLS, 40))
     if a.json:
         a.json.write_text(json.dumps({"scores": rows, "shape": shape}, indent=1))
