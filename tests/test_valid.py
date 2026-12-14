@@ -211,3 +211,17 @@ def test_a_predicted_dsm_keeps_the_roof_type_and_off_never_raises_the_regime(tmp
     assert final.top_z_at(19, 6) == pytest.approx(4.2, abs=0.05) and final.top_z_at(18, 6) == pytest.approx(4.2, abs=0.05)
     outcome, steps, final = run(tmp_path / "o", terrace_and_skirt, [act("build_part", by="level")], surfaces="off")
     assert steps == [] and outcome["stopped_by"] == "every GT-free sub-score passes"
+
+
+def test_the_accept_all_yardstick_builds_every_offer_and_then_stops(tmp_path):
+    from exception_agent.llm import AcceptLLM
+    queue, out = tmp_path / "queue", tmp_path / "out"
+    (queue / "files" / "b").mkdir(parents=True)
+    np.savez_compressed(queue / "files" / "b" / "dsm_grid.npz", z=grid(terrace_and_skirt).astype(np.float32), cell=PX, x0=X0, y0=Y0)
+    FLAT.write_obj(queue / "files" / "b.obj")
+    (queue / "b.json").write_text(json.dumps({
+        "id": "b", "footprint": FP, "ground_z": 0.0, "dsm_samples": [[5.0, 5.0, 5.0]], "dsm_source": "measured",
+        "dsm_grid": "files/b/dsm_grid.npz", "attempts": [{"route": "PF", "mesh_path": "files/b.obj"}]}))
+    RepairHarness(AcceptLLM(), make_gate("stub", max_faces=0), out, fit=FitParams(dsm_offset="none")).run_queue(queue)
+    outcome = json.loads((out / "b" / "outcome.json").read_text())
+    assert outcome["step_results"] == {"kept": 2} and outcome["intrinsic_end"]["data"]["valid"]["valid"] == 3

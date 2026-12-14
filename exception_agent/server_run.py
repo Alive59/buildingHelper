@@ -25,7 +25,7 @@ from .config import Budget, RepairBudget, NO_FACE_LIMIT, GateThresholds
 from .gate import SCORERS, make_gate
 from .harness import Harness
 from .import_cases import import_case
-from .llm import OpenAICompatLLM, StubLLM
+from .llm import AcceptLLM, OpenAICompatLLM, StubLLM
 
 DEFAULT_MODEL = "Qwen3.8-Flash-Next"
 
@@ -129,7 +129,9 @@ def run(a: argparse.Namespace) -> Path:
     ids = import_queue(cases, a.queue, use_gt=not a.no_gt, dsm=a.dsm, kit=a.kit, footprint=a.footprint,
                        start_meshes=a.start_meshes)
 
-    if a.llm == "stub":
+    if a.llm == "accept":
+        llm = AcceptLLM()
+    elif a.llm == "stub":
         llm = StubLLM(json.loads(a.stub_script.read_text()) if a.stub_script else {})
     else:
         llm = OpenAICompatLLM(a.base_url, a.model, a.api_key, a.json_mode, max_tokens=a.max_tokens,
@@ -150,7 +152,7 @@ def run(a: argparse.Namespace) -> Path:
                            roof_type=a.roof_type, surfaces=a.surfaces)
               if repair else Budget(steps, minutes))
     info = {"started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cases": ids,
-            "llm": a.llm, "model": a.model if a.llm == "openai" else "stub",
+            "llm": a.llm, "model": a.model if a.llm == "openai" else a.llm,
             "base_url": a.base_url if a.llm == "openai" else None,
             "json_mode": a.json_mode, "vision": not a.no_vision, "extra_body": a.extra_body,
             "max_tokens": a.max_tokens, "budget": {"steps": budget.max_steps, "minutes": budget.max_minutes,
@@ -194,7 +196,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--queue", type=Path, default=Path("data/queue12"))
     p.add_argument("--out", type=Path, default=Path("runs/qwen12"))
     p.add_argument("--fresh", action="store_true", help="move an existing --out aside instead of stopping")
-    p.add_argument("--llm", choices=["openai", "stub"], default="openai")
+    p.add_argument("--llm", choices=["openai", "stub", "accept"], default="openai",
+                   help="accept = no model: every surfaces region is answered with what it offers (a yardstick)")
     p.add_argument("--stub-script", type=Path, help="stub LLM only: JSON {building_id: [actions]}")
     p.add_argument("--base-url", default="http://localhost:8000/v1")
     p.add_argument("--model", default=DEFAULT_MODEL, help="model name as the server serves it")

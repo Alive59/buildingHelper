@@ -181,6 +181,8 @@ for a queue). Per building:
    width for a sloped part, and keeps level surfaces level and sloped ones sloped in a re-plane;
    `auto` (default) is `follow-dsm` for a measured or ground-truth DSM and `keep-type` for a predicted
    one; `off` never raises the regime. The loop then stops when no such region is left.
+   `--llm accept` runs the loop without a model, answering every surfaces region with what it offers:
+   a yardstick for what the regime does when everything the DSM proposes is built, not a way to repair.
 9. The final mesh goes once to the gate (faces, watertight, manifold, BMQI vs GT). The LLM never sees
    the gate or any GT-based number; the result is in `outcome.json` under `final_gate`.
 

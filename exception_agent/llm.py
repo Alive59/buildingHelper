@@ -39,6 +39,26 @@ class StubLLM:
         return step if isinstance(step, str) else json.dumps(step)
 
 
+class AcceptLLM:
+    """No model: answers every surfaces region with the first option the region offers, and gives
+    up on anything else. A yardstick for the surfaces regime (what the loop does when every part
+    and plane the DSM proposes is built), not a way to run the loop: it decides nothing."""
+
+    def complete(self, messages, schema, building_id, timeout_s, images=()):
+        import re
+        user = messages[-1]["content"]
+        empty = {k: None for k in schema["properties"]["params"]["anyOf"][0]["required"]}
+        offer = re.search(r'Offered, by "(level|plane)"', user)
+        action = "build_part" if "\n- build_part:" in user else "replane_surface" if "\n- replane_surface:" in user else None
+        if not offer or not action:
+            return json.dumps({"action": "give_up", "reason": "not a surfaces region", "target": None, "params": None,
+                               "geometry": None, "diagnosis": "the accept-all yardstick answers surfaces regions only"})
+        named = re.search(r"Parts you may name: (\S+?)(,|\n|$)", user)
+        return json.dumps({"action": action, "reason": "accept-all yardstick",
+                           "target": named.group(1) if action == "replane_surface" and named else None,
+                           "params": {**empty, "by": offer.group(1)}, "geometry": None, "diagnosis": None})
+
+
 class OpenAICompatLLM:
     """Chat-completions client for a local OpenAI-compatible server.
 
