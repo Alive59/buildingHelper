@@ -26,6 +26,11 @@ convert.py, sampled on the same 128-px grid as import_cases. The DSM is not
 shifted to fit the LoD2 model and sits about 1 m below the GT roof.
 height_m is the GT model's height (this is the GT arm).
 
+The DSM also goes to files/<case>/dsm_grid.npz at its native pixel size (z, row
+0 = south; x0, y0 = the south-west corner in the queue frame; cell), heights
+above the ground estimate. The validity test (valid.py) reads it: where a roof
+surface ends is seen at 0.25 m and 0.05 m, not on the sample grid.
+
 The footprint is the outer ring of the chosen outline (--footprint, default the
 regularized GT outline). Courtyard rings go to "footprint_holes": the fit
 measure and the position actions leave them open, the builder (rebuild_full)
@@ -46,6 +51,7 @@ from .render import write_gray_png
 FOOTPRINTS = {"regularized": "footprint_lod2_regularized.geojson", "gt": "footprint_lod2.geojson",
               "extracted": "footprint_extracted.geojson"}
 MIN_CELL_M, MAX_CELLS = 0.25, 256
+GRID_MARGIN_M = 1.0     # the DSM grid file reaches this far beyond the footprint box
 
 
 def _pil():
@@ -154,6 +160,15 @@ def import_taito_case(case_dir: Path, queue_dir: Path, use_gt: bool = True, step
     covered = (ex >= west) & (ex < west + nc * cell) & (ny_ <= north) & (ny_ > north - nr * cell)
     grid = np.where(mask & covered, h[r, c], np.nan)
 
+    # The DSM as a grid, for the validity test (valid.py): the native pixels over the footprint
+    # box plus a margin, heights above the ground estimate, row 0 = south, local frame.
+    r0, r1 = int(np.floor((north - hi[1] - GRID_MARGIN_M) / px)), int(np.ceil((north - lo[1] + GRID_MARGIN_M) / px))
+    c0, c1 = int(np.floor((lo[0] - GRID_MARGIN_M - west) / px)), int(np.ceil((hi[0] + GRID_MARGIN_M - west) / px))
+    r0, r1, c0, c1 = max(r0, 0), min(r1, dsm.shape[0]), max(c0, 0), min(c1, dsm.shape[1])
+    fine = np.flipud(dsm[r0:r1, c0:c1] - float(meta["dsm_ground_m"])).astype(np.float32)
+    np.savez_compressed(files / "dsm_grid.npz", z=fine, cell=px,
+                        x0=west + c0 * px - centre[0], y0=north - r1 * px - centre[1])
+
     height = float(meta.get("gt_height_m", meta["height_m"]))
     img = np.where(np.isnan(grid), 0.0, 40 + 215 * np.clip(np.nan_to_num(grid), 0, height) / max(height, 1e-6))
     write_gray_png(np.flipud(img), files / "dsm_measured.png")  # image row 0 = north
@@ -183,6 +198,7 @@ def import_taito_case(case_dir: Path, queue_dir: Path, use_gt: bool = True, step
         "dsm_samples": [[round(float(x), 2), round(float(y), 2), round(float(z), 2)]
                         for x, y, z in zip(xs[keep], ys[keep], vals[keep])],
         "refs": refs,
+        "dsm_grid": f"files/{name}/dsm_grid.npz",
         "attempts": [attempt],
         "notes": {"kit": "taito_over256", "footprint": footprint, "footprint_vertices": len(fp),
                   "footprint_holes": len(holes), "start_mesh": start, "dsm_block_m": round(cell, 3)},

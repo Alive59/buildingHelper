@@ -117,3 +117,16 @@ def test_taito_courtyard_rings_are_kept_as_footprint_holes(tmp_path, kit):
     assert e["notes"]["footprint_holes"] == 1 and len(e["footprint"]) == 6
     assert e["footprint_holes"] == [[[-9.0, -7.0], [-9.0, -4.0], [-5.0, -4.0], [-5.0, -7.0]]]
     assert not any(-9 < x < -5 and -7 < y < -4 for x, y, _ in e["dsm_samples"])      # no DSM sample in the courtyard
+
+
+def test_the_dsm_grid_file_is_south_up_in_the_queue_frame(tmp_path, kit):
+    e = import_taito_case(kit, tmp_path / "q")
+    g = np.load(tmp_path / "q" / e["dsm_grid"])
+    z, cell, x0, y0 = g["z"], float(g["cell"]), float(g["x0"]), float(g["y0"])
+    assert cell == pytest.approx(0.05) and x0 == pytest.approx(-11.0, abs=0.06) and y0 == pytest.approx(-9.0, abs=0.06)
+
+    def at(x, y):
+        return float(z[int((y - y0) / cell), int((x - x0) / cell)])
+    # local frame: the L's bounding box centre is the origin; the arm runs north along the west side
+    assert at(-7.0, 6.0) == pytest.approx(7.0) and at(7.0, -6.0) == pytest.approx(7.0)
+    assert at(7.0, 6.0) == pytest.approx(0.0)          # the empty north-east: ground
