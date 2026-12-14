@@ -76,8 +76,9 @@ with model, settings and git commit). Bring back that one zip.
   are kept as `footprint_holes`: the fit measure and clip / extend leave them open; `rebuild_full` and
   `snap_wall` see the outer ring only.
 - `--max-faces N` sets the face limit of the gate and of `q_faces`; `0` switches the limit off. The
-  default is 256, the generative model's sequence length, and no limit with `--start-meshes` (the
-  plane-fitting meshes have 224 to 848 faces). `calibrate` takes the same option (default 256).
+  default is 256, the generative model's sequence length, and no limit on the GT DSM branch
+  (`--dsm gt`, `--kit taito`, `--start-meshes`; the plane-fitting meshes have 224 to 848 faces).
+  `calibrate` takes the same option (default 256).
 - An existing `runs/qwen12` is never overwritten: `--fresh` moves it to
   `runs/qwen12.prev-<time>` first.
 

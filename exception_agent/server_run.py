@@ -134,9 +134,11 @@ def run(a: argparse.Namespace) -> Path:
     else:
         llm = OpenAICompatLLM(a.base_url, a.model, a.api_key, a.json_mode, max_tokens=a.max_tokens,
                               vision=not a.no_vision, extra_body=a.extra_body)
-    # The 256-face limit is the generative model's sequence length. Meshes of the plane-fitting
-    # pipeline (--start-meshes) run without it unless --max-faces sets one.
-    max_faces = a.max_faces if a.max_faces is not None else (0 if a.start_meshes else None)
+    # The 256-face limit is the generative model's sequence length. The GT DSM branch (--dsm gt,
+    # the taito kit's measured DSM) and meshes of the plane-fitting pipeline (--start-meshes) run
+    # without it unless --max-faces sets one.
+    gt_dsm = a.kit == "taito" or a.dsm == "gt" or bool(a.start_meshes)
+    max_faces = a.max_faces if a.max_faces is not None else (0 if gt_dsm else None)
     gate = make_gate(a.scorer, a.score_min, max_faces)
     repair = a.loop == "repair"
     default = RepairBudget() if repair else Budget()
@@ -231,7 +233,8 @@ def parser() -> argparse.ArgumentParser:
                         "pipeline meshes) instead of the kit's gen_imageonly.obj (generative model)")
     p.add_argument("--max-faces", type=int,
                    help="face limit of the gate and of q_faces; 0 = no limit. Default: 256 (the generative "
-                        "model's sequence length), no limit with --start-meshes")
+                        "model's sequence length), no limit on the GT DSM branch (--dsm gt, --kit taito, "
+                        "--start-meshes)")
     p.add_argument("--skip-preflight", action="store_true", help="do not check GET /models first")
     return p
 
