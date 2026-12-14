@@ -45,7 +45,7 @@ class Region:
     labels: dict = field(default_factory=dict)       # text -> (x, y, z) anchor for the pictures
     bbox: tuple | None = None                        # (xmin, ymin, xmax, ymax)
     similar: list[str] = field(default_factory=list)  # same kind elsewhere: allowed in params.also
-    shape: object = None                             # position regions: the area as a polygon (not logged)
+    shape: object = None                             # position and surfaces regions: the area as a polygon (not logged)
     polylines: list = field(default_factory=list)    # 3D lines for the pictures that are no mesh edges (not logged)
     data: dict = field(default_factory=dict)         # what the region's actions need (not logged)
 
@@ -495,6 +495,7 @@ def localize_surfaces(model: SurfaceModel, building: dict, th: GateThresholds, f
     """One region per change the DSM supports and the validity keep rule would keep: a part the
     mesh lacks (a terrace step, a skirt roof), or a surface whose DSM cells are one plane that
     the mesh plane misses. Nothing is built here; the LLM builds it or dismisses it."""
+    from shapely.ops import unary_union
     from . import valid as V
     a = V.assess_model(model, building)
     if a is None:
@@ -533,12 +534,13 @@ def localize_surfaces(model: SurfaceModel, building: dict, th: GateThresholds, f
                 title=f"The DSM shows a {what} part of {st['area']:.1f} m2, {p.step_m:.2f} m {p.sign} the mesh, on "
                       + ", ".join(sids or p.sids),
                 lines=lines, targets=sids, actions=["build_part"], labels=_surface_labels(model, sids),
-                bbox=(x0, y0, x1, y1), polylines=[line], data={"proposal": p}))
+                bbox=(x0, y0, x1, y1), shape=p.polygon, polylines=[line], data={"proposal": p}))
         else:
             sid = p.sids[0]
             if sid not in model.surfaces:
                 continue
             s, st, pl = model.surfaces[sid], p.stats, p.options[first]
+            cells = [c.polygon for c in a.roofmap.cells if (c.source or c.id) == sid]
             lines = [model.describe_surface(sid),
                      f"{share(st)} of the DSM cells at least {V.INNER_M:g} m inside it lie within {V.TOL_M:g} m of "
                      f"the mesh plane ({need}).",
@@ -554,7 +556,7 @@ def localize_surfaces(model: SurfaceModel, building: dict, th: GateThresholds, f
                       f"({s.pitch_deg:.0f} deg) misses it",
                 lines=lines, targets=[sid], actions=["replane_surface"], faces=list(s.faces),
                 labels=_surface_labels(model, [sid]), bbox=_bbox(model.V[model.F[s.faces]].reshape(-1, 3)),
-                data={"proposal": p}))
+                shape=unary_union(cells) if cells else None, data={"proposal": p}))
     return sorted(out, key=lambda r: -r.severity)
 
 

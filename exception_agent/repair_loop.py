@@ -135,6 +135,7 @@ class RepairHarness(Harness):
         tries: dict[str, list[str]] = defaultdict(list)     # region key -> what was tried on it (text)
         spent: dict[str, int] = defaultdict(int)            # region key -> edits tried (carried out or refused)
         dismissed: dict[str, dict] = {}
+        self._dismissed_places = []     # (step, plan area, diagnosis) of every surfaces region the LLM dismissed
         set_aside: dict[str, str] = {}
         counts = defaultdict(int)
         rebuilds, step, gave_up = 0, 0, None
@@ -202,6 +203,8 @@ class RepairHarness(Harness):
                         raise RejectedOutput("no region is open, so there is nothing to dismiss")
                     dismissed[region.key] = {"step": step, "regime": regime, "kind": region.kind,
                                              "title": region.title, "diagnosis": action["diagnosis"]}
+                    if regime == "surfaces" and region.shape is not None:
+                        self._dismissed_places.append((step, region.shape, action["diagnosis"]))
                     digest.append(f"- step {step}: dismissed [{region.title}] as not a defect")
                     log["result"] = "dismissed"
                     counts["dismissed"] += 1
@@ -338,6 +341,8 @@ class RepairHarness(Harness):
             for r in regions:
                 if r.key in dismissed:
                     continue
+                if regime == "surfaces" and self._same_place(r, dismissed):
+                    continue
                 if spent.get(r.key, 0) >= self.budget.max_tries_per_region:
                     set_aside.setdefault(r.key, r.title)
                     continue
@@ -449,6 +454,27 @@ class RepairHarness(Harness):
         except Exception:
             pass
         return out
+
+    def _same_place(self, region: Region, dismissed: dict) -> bool:
+        """A dismissal answers for its place, not for one offer: an offer that lies mostly inside a
+        place the LLM dismissed (the same strip come back as a re-plane of the surface under it,
+        or as a part with another centre) is not raised. A smaller overlap is told to the LLM."""
+        if region.shape is None or region.shape.is_empty:
+            return False
+        for step, place, diagnosis in getattr(self, "_dismissed_places", []):
+            try:
+                common = region.shape.intersection(place).area
+            except Exception:
+                continue
+            if common >= V.SAME_PLACE * region.shape.area:
+                dismissed[region.key] = {"step": None, "regime": region.regime, "kind": region.kind,
+                                         "title": region.title, "follows_step": step,
+                                         "diagnosis": f"the place dismissed at step {step}: {diagnosis}"}
+                return True
+            if common >= V.NOTE_M2:
+                region.lines.append(f"At step {step} you dismissed a place of {place.area:.1f} m2 that covers "
+                                    f'{common:.1f} m2 of this region, as: "{diagnosis}".')
+        return False
 
     @staticmethod
     def _outline_of(region: Region) -> list:

@@ -56,6 +56,8 @@ SLOPE_WIDTH_M = 1.25    # keep-type: a sloped part is at least this wide
 COARSE_M = 0.25
 SCRAP_W = 0.2           # a strip narrower than this that a cut leaves of a surface goes with the part
 SAME_SHARE = 0.005      # a remainder whose inlier share moves by less than this fits its plane as before
+SAME_PLACE = 0.5        # an offer with this share of its area inside a dismissed place is the same place
+NOTE_M2 = 1.0           # a smaller overlap with a dismissed place is told to the LLM from this area on
 SIMPLIFY_M = 0.3        # the part's outline (0.25 m cells) is straightened by up to this
 MODES = ("keep-type", "follow-dsm")
 

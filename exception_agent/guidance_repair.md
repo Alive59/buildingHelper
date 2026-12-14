@@ -60,6 +60,16 @@ magenta. A roof surface has straight borders, an even grey in the DSM and roofin
 racks), a tree crown over the roof, or something that crosses the building outline is not a
 roof surface, however flat the DSM is on top of it: dismiss it and say what you see. The
 harness keeps the edit only if the surface built is valid in the DSM.
+Three facts about these pictures and numbers:
+- Every region lies inside the building outline, at least 0.3 m from it. Heights are metres
+  above the ground of this building, so a level area a few metres up is a low roof or a
+  terrace, not the ground.
+- The roof image is not a true ortho: high roofs lean, and a roof edge in the image can sit up
+  to about 1 m from the step the DSM shows. The DSM and the magenta outline are in place; an
+  eave or a neighbour drawn over the outline in the image is not proof that the region is
+  outside the building.
+- A dismissal answers for its place: what lies mostly inside a place you dismissed is not
+  offered again, and a larger region that covers such a place says so.
 
 ## When the region is not a defect
 Use `dismiss` with a `diagnosis` when the measurement is real but the mesh is right: a roof

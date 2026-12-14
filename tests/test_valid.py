@@ -248,3 +248,33 @@ def test_the_roof_image_closeup_shows_the_same_window_as_the_dsm_closeup(tmp_pat
     shot = np.asarray(Image.open(tmp_path / "c.png").convert("RGB"))
     assert shot.shape == (448, 448, 3) and tuple(shot[224, 224]) == (200, 60, 60) and shot[20, 224].max() < 30
     assert not image_closeup(tmp_path / "roof.png", (-1.0, 13.0, 0.1), (300, 300, 301, 301), tmp_path / "d.png")
+
+
+def test_a_dismissal_answers_for_its_place_whatever_offer_comes_back_there(tmp_path):
+    """case03: the terrace strip dismissed as a part came back as a re-plane of the surface under it."""
+    from exception_agent.localize import Region
+    box = lambda x0, y0, x1, y1: shapely.box(x0, y0, x1, y1)
+    region = lambda key, shape: Region(key=key, regime="surfaces", kind="plane_off_dsm", severity=1.0, title=key,
+                                       lines=[], targets=["R1"], actions=["replane_surface"], shape=shape)
+    h = RepairHarness(StubLLM({}), make_gate("stub", max_faces=0), tmp_path)
+    h._dismissed_places = [(1, box(3, 0, 9, 3), "ground beside the eave")]
+    dismissed = {}
+    same = region("strip", box(3.5, 0, 9, 2.5))            # the strip itself, now a surface of its own
+    assert h._same_place(same, dismissed) and dismissed["strip"]["follows_step"] == 1
+    under = region("under", box(0, 0, 20, 6))              # the large surface the part lay on
+    assert not h._same_place(under, dismissed) and "under" not in dismissed
+    assert "At step 1 you dismissed a place of 18.0 m2 that covers 18.0 m2 of this region" in under.lines[-1]
+    away = region("away", box(12, 6, 18, 11))
+    assert not h._same_place(away, dismissed) and not away.lines
+
+
+def test_a_dismissed_surfaces_region_leaves_its_place_with_the_loop(tmp_path):
+    seen = []
+    keep = RepairHarness._same_place
+    try:
+        RepairHarness._same_place = lambda self, r, d: seen.append(self) or keep(self, r, d)
+        run(tmp_path, terrace_and_skirt, [act("dismiss", diagnosis="equipment"), act("dismiss", diagnosis="a tree")])
+    finally:
+        RepairHarness._same_place = keep
+    places = seen[0]._dismissed_places
+    assert [step for step, _, _ in places] == [1, 2] and places[0][1].area > 2 and places[1][2] == "a tree"
