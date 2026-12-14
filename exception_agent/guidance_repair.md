@@ -57,15 +57,18 @@ DSM is one plane there; they cannot say what stands there. That is what the two 
 for: the DSM around the region and the same window of the roof image, both with the outline in
 magenta. A roof surface has straight borders, an even grey in the DSM and roofing in the image
 (tiles, sheet, a terrace floor). Equipment on a roof (air conditioning units, tanks, solar
-racks), a tree crown over the roof, or something that crosses the building outline is not a
-roof surface, however flat the DSM is on top of it: dismiss it and say what you see. The
-harness keeps the edit only if the surface built is valid in the DSM.
-Three facts about these pictures and numbers:
-- Every region lies inside the building outline, at least 0.3 m from it. The outline is cyan
-  in both close-ups, and what lies outside it is tinted blue in the DSM close-up. Heights are
-  metres above the ground of this building, and the grey scale of the DSM close-up spans only
-  the heights inside the building: its darkest grey is the lowest roof in the window, not the
-  ground. A level area a few metres up is a low roof or a terrace.
+racks) or a tree crown over the roof is not a roof surface, however flat the DSM is on top of
+it: dismiss it and say what you see. The harness keeps the edit only if the surface built is
+valid in the DSM.
+Facts about these pictures and numbers:
+- Every region lies inside the building outline. The outline is cyan in both close-ups, and
+  what lies outside it is tinted blue in the DSM close-up. A part often runs along the
+  outline: a terrace or a lower roof at a wall has the outline as one of its sides, and the
+  region says how long that side is. Such a part is inside the building, so "outside the
+  building" is never what a region shows.
+- Heights are metres above the ground of this building, and the grey scale of the DSM
+  close-up spans the heights inside the outline. A level area a few metres above the ground
+  is a low roof or a terrace, not the ground, however dark it is next to a high roof.
 - The roof image is not a true ortho: high roofs lean, and a roof edge in the image can sit up
   to about 1 m from the step the DSM shows. The DSM and the magenta outline are in place; an
   eave or a neighbour drawn over the outline in the image is not proof that the region is

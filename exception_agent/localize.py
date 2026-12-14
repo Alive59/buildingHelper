@@ -526,9 +526,16 @@ def localize_surfaces(model: SurfaceModel, building: dict, th: GateThresholds, f
                              + (f" Along {100 * s['bounded_share']:.0f} % of its border the DSM steps off that plane "
                                 f"by more than {V.STEP_M:g} m or the roof ends." if "bounded_share" in s else ""))
             lines += p.notes
+            try:        # a part at a wall: said in words, since "on the outline" is easily read as "outside"
+                wall = p.polygon.exterior.intersection(a.frame.footprint.boundary.buffer(0.05)).length
+                if wall >= 0.5:
+                    lines.append(f"The part lies inside the building and runs along the building outline for "
+                                 f"{wall:.1f} m: there it ends at a wall of this building. Its centre is "
+                                 f"{pl[0] * cx + pl[1] * cy + pl[2]:.1f} m above the ground.")
+            except Exception:
+                pass
             lines.append("If the pictures show a roof surface there (a terrace, a lower roof, a skirt roof under a "
-                         "gable wall), build it. If they show roof equipment, a tree or a neighbour's roof over this "
-                         "building, dismiss it.")
+                         "gable wall), build it. If they show roof equipment or a tree crown over the roof, dismiss it.")
             out.append(Region(
                 key=_key("part", (cx, cy, 0.0)), regime="surfaces", kind="missing_part", severity=p.severity,
                 title=f"The DSM shows a {what} part of {st['area']:.1f} m2, {p.step_m:.2f} m {p.sign} the mesh, on "

@@ -298,3 +298,10 @@ def test_the_closeups_show_the_building_outline_and_the_dsm_scale_leaves_the_gro
     assert image_closeup(tmp_path / "roof.png", (-1.0, 13.0, 0.1), box, tmp_path / "c.png", footprint=fp)
     roof_shot = np.asarray(Image.open(tmp_path / "c.png").convert("RGB"))
     assert tuple(roof_shot[int(6.5 / 10 * 448), 224]) == (0, 200, 255) and tuple(roof_shot[100, 224]) == (90, 90, 90)
+
+
+def test_a_part_at_a_wall_is_said_to_lie_inside_the_building(tmp_path):
+    outcome, steps, final = run(tmp_path, terrace_and_skirt, [act("build_part", by="level"), act("build_part", by="plane")])
+    prompt = steps[0]["prompt"][1]["content"]
+    assert "lies inside the building and runs along the building outline for 6.1 m" in prompt
+    assert "Its centre is 3.6 m above the ground" in prompt
