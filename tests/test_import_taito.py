@@ -130,3 +130,12 @@ def test_the_dsm_grid_file_is_south_up_in_the_queue_frame(tmp_path, kit):
     # local frame: the L's bounding box centre is the origin; the arm runs north along the west side
     assert at(-7.0, 6.0) == pytest.approx(7.0) and at(7.0, -6.0) == pytest.approx(7.0)
     assert at(7.0, 6.0) == pytest.approx(0.0)          # the empty north-east: ground
+
+
+def test_the_roof_image_frame_places_the_picture_in_the_queue_frame(tmp_path, kit):
+    e = import_taito_case(kit, tmp_path / "q")
+    x_west, y_north, mpp = e["refs"]["roof_image_frame"]
+    # the ortho starts 5 m west and north of the L's box; the crop keeps 3 m (15 %) of it, on whole 0.3 m pixels
+    assert (x_west, y_north, mpp) == (pytest.approx(-13.2), pytest.approx(11.2), pytest.approx(0.1))
+    with Image.open(tmp_path / "q" / e["refs"]["roof_image"]) as im:
+        assert x_west + im.width * mpp == pytest.approx(13.2, abs=0.31)

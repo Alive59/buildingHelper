@@ -151,8 +151,15 @@ def run(tmp_path, truth, script, mesh=FLAT, source="measured", **budget):
     sx, sy = np.meshgrid(np.arange(0.4, 20, 0.8), np.arange(0.4, 12, 0.8))
     samples = [[float(x), float(y), float(truth(x, y))] for x, y in zip(sx.ravel(), sy.ravel())]
     mesh.write_obj(queue / "files" / "b.obj")
+    refs = {}
+    try:
+        from PIL import Image
+        Image.fromarray(np.full((140, 220, 3), 90, dtype=np.uint8)).save(queue / "files" / "b" / "roof.png")
+        refs = {"roof_image": "files/b/roof.png", "roof_image_frame": [-1.0, 13.0, 0.1]}
+    except ImportError:
+        pass
     (queue / "b.json").write_text(json.dumps({
-        "id": "b", "footprint": FP, "ground_z": 0.0, "dsm_samples": samples, "_stub_reference": samples,
+        "id": "b", "footprint": FP, "ground_z": 0.0, "dsm_samples": samples, "_stub_reference": samples, "refs": refs,
         "dsm_source": source, "dsm_grid": "files/b/dsm_grid.npz", "attempts": [{"route": "PF", "mesh_path": "files/b.obj"}]}))
     RepairHarness(StubLLM({"b": script}), make_gate("stub", max_faces=0), out, RepairBudget(**budget),
                   fit=FitParams(dsm_offset="none")).run_queue(queue)
@@ -177,6 +184,8 @@ def test_the_loop_builds_the_parts_the_llm_asks_for_and_stops_when_no_region_is_
     prompt = steps[0]["prompt"][1]["content"]
     assert "Regime this step: surfaces" in prompt and 'by "level": level at 3.60 m' in prompt
     assert any("DSM around the region" in label for label, _ in steps[0]["images"])
+    pytest.importorskip("PIL")
+    assert any("Roof image around the region" in label and "outline is the part" in label for label, _ in steps[0]["images"])
     assert "the DSM is followed, level or sloped" in steps[0]["prompt"][0]["content"]
 
 
@@ -201,6 +210,7 @@ def test_replane_surface_moves_a_surface_onto_its_dsm_plane(tmp_path):
     target = next(s.id for s in build_model(mesh, 0.0).roofs() if s.centroid[0] > 10)
     outcome, steps, final = run(tmp_path, east, [act("replane_surface", target=target, by="level")], mesh=mesh)
     assert steps[0]["region"]["kind"] == "plane_off_dsm" and steps[0]["result"] == "kept"
+    assert any("outline is the surface" in label for label, _ in steps[0]["images"])
     assert final.top_z_at(15, 6) == pytest.approx(6.4, abs=0.02) and final.top_z_at(5, 6) == pytest.approx(5.0, abs=1e-3)
     assert not sum(structure_defects(final).values())
 
@@ -225,3 +235,16 @@ def test_the_accept_all_yardstick_builds_every_offer_and_then_stops(tmp_path):
     RepairHarness(AcceptLLM(), make_gate("stub", max_faces=0), out, fit=FitParams(dsm_offset="none")).run_queue(queue)
     outcome = json.loads((out / "b" / "outcome.json").read_text())
     assert outcome["step_results"] == {"kept": 2} and outcome["intrinsic_end"]["data"]["valid"]["valid"] == 3
+
+
+def test_the_roof_image_closeup_shows_the_same_window_as_the_dsm_closeup(tmp_path):
+    PIL = pytest.importorskip("PIL")
+    from PIL import Image
+    from exception_agent.region_render import image_closeup
+    rgb = np.zeros((140, 220, 3), dtype=np.uint8)          # 0.1 m pixels, west edge x = -1, north edge y = 13
+    rgb[100:130, 40:100] = (200, 60, 60)                   # the terrace: x 3 to 9, y 0 to 3
+    Image.fromarray(rgb).save(tmp_path / "roof.png")
+    assert image_closeup(tmp_path / "roof.png", (-1.0, 13.0, 0.1), (3, 0, 9, 3), tmp_path / "c.png", [[(3, 0), (9, 0)]])
+    shot = np.asarray(Image.open(tmp_path / "c.png").convert("RGB"))
+    assert shot.shape == (448, 448, 3) and tuple(shot[224, 224]) == (200, 60, 60) and shot[20, 224].max() < 30
+    assert not image_closeup(tmp_path / "roof.png", (-1.0, 13.0, 0.1), (300, 300, 301, 301), tmp_path / "d.png")

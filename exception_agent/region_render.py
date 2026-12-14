@@ -524,3 +524,28 @@ def dsm_closeup(z: np.ndarray, x0: float, y0: float, cell: float, bbox, path: Pa
     _draw_lines(img, lines, _MAGENTA, 2)
     write_rgb_png(img, Path(path))
     return lo, hi
+
+
+def image_closeup(image_path: Path, frame, bbox, path: Path, polylines=(), size: int = 448,
+                  margin_m: float = 2.0) -> bool:
+    """Write the part of a north-up picture around `bbox` = (xmin, ymin, xmax, ymax), enlarged,
+    with `polylines` (lists of x, y) in magenta. `frame` = (x of the picture's west edge, y of
+    its north edge, metres per pixel). False when the window lies off the picture."""
+    from PIL import Image
+    x_west, y_north, mpp = (float(v) for v in frame)
+    xa, ya, xb, yb = (float(c) for c in bbox)
+    half = max(xb - xa, yb - ya) / 2 + margin_m
+    cx, cy = (xa + xb) / 2, (ya + yb) / 2
+    src = Image.open(image_path).convert("RGB")
+    box = ((cx - half - x_west) / mpp, (y_north - cy - half) / mpp, (cx + half - x_west) / mpp, (y_north - cy + half) / mpp)
+    if box[2] <= 0 or box[3] <= 0 or box[0] >= src.width or box[1] >= src.height:
+        return False
+    img = np.asarray(src.crop(tuple(int(round(v)) for v in box)).resize((size, size), Image.BICUBIC), dtype=float)
+    lines = []
+    for line in polylines or ():
+        q = np.asarray(line, dtype=float).reshape(-1, 2)
+        u, v = (q[:, 0] - (cx - half)) / (2 * half) * size, ((cy + half) - q[:, 1]) / (2 * half) * size
+        lines += [(u[i], v[i], 0.0, u[i + 1], v[i + 1], 0.0) for i in range(len(q) - 1)]
+    _draw_lines(img, lines, _MAGENTA, 2)
+    write_rgb_png(img, Path(path))
+    return True

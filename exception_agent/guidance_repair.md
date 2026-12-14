@@ -52,9 +52,13 @@ roof surface is valid when the DSM cells under it follow its plane. Two kinds of
   offers; the surfaces around it keep their planes and walls are made between them.
 - A surface whose DSM cells are one plane that the mesh plane misses. `replane_surface` gives
   the surface that plane.
-You decide whether the DSM shows roof there. Look at the roof image and the DSM close-up: a
-part with straight borders and an even grey is a roof surface; a blob, a speckled patch, a
-tree crown or something that crosses the building outline is not, and is dismissed. The
+You decide whether the DSM shows roof there. The numbers in the region already say that the
+DSM is one plane there; they cannot say what stands there. That is what the two close-ups are
+for: the DSM around the region and the same window of the roof image, both with the outline in
+magenta. A roof surface has straight borders, an even grey in the DSM and roofing in the image
+(tiles, sheet, a terrace floor). Equipment on a roof (air conditioning units, tanks, solar
+racks), a tree crown over the roof, or something that crosses the building outline is not a
+roof surface, however flat the DSM is on top of it: dismiss it and say what you see. The
 harness keeps the edit only if the surface built is valid in the DSM.
 
 ## When the region is not a defect

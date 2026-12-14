@@ -194,6 +194,9 @@ def import_taito_case(case_dir: Path, queue_dir: Path, use_gt: bool = True, step
     crop = ortho.convert("RGB").crop(box)
     crop.resize((crop.width * 3, crop.height * 3), Image.NEAREST).save(files / "roof.png")
     refs["roof_image"] = f"files/{name}/roof.png"
+    # where that picture lies in the queue frame: x of its west edge, y of its north edge, metres per pixel
+    refs["roof_image_frame"] = [round(owest + box[0] * opx - centre[0], 4), round(onorth - box[1] * opx - centre[1], 4),
+                                round(opx / 3, 6)]
 
     entry = {
         "id": name, "source_id": meta.get("id"), "footprint": fp, "footprint_holes": holes, "ground_z": 0.0,

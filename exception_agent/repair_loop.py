@@ -34,7 +34,7 @@ from .local_fix import FixError, apply_local_fix
 from .localize import Region, localize
 from .mesh import Mesh
 from .prompt import dsm_summary
-from .region_render import dsm_closeup, region_images
+from .region_render import dsm_closeup, image_closeup, region_images
 from .footprint_fix import clip_to_footprint, extend_to_footprint
 from .repair_actions import (ACTION_HELP, FOOTPRINT_ACTIONS, REPAIR_SCHEMA, SURFACE_ACTIONS, brief, check_in_region,
                              parse_repair_action)
@@ -427,17 +427,37 @@ class RepairHarness(Harness):
         """For a surfaces region: the DSM around it at its native pixel size."""
         if region.regime != "surfaces" or region.bbox is None:
             return []
+        lines = [np.asarray(line)[:, :2] for line in region.polylines] or RepairHarness._outline_of(region)
+        what = (", the magenta outline is the part" if region.polylines else
+                ", the magenta outline is the surface" if lines else "")
+        out = []
         try:
             f = V.frame_of(building)
-            seen = f and dsm_closeup(f.Zn, f.xn[0] - f.px / 2, f.yn[0] - f.px / 2, f.px, region.bbox, path,
-                                     [np.asarray(line)[:, :2] for line in region.polylines])
+            seen = f and dsm_closeup(f.Zn, f.xn[0] - f.px / 2, f.yn[0] - f.px / 2, f.px, region.bbox, path, lines)
+            if seen:
+                out.append((f"DSM around the region ({f.px:g} m pixels, north up, 2 m margin; darkest {seen[0]:.1f} m, "
+                            f"lightest {seen[1]:.1f} m above ground{what}):", str(path)))
+        except Exception:
+            pass
+        # the same window of the roof image: what stands there, a roof surface or something on the roof
+        try:
+            refs = building.get("refs") or {}
+            shot = path.with_name(path.stem.replace("_dsm", "_roof") + ".png")
+            if image_closeup(Path(building.get("_queue_dir", ".")) / refs["roof_image"], refs["roof_image_frame"],
+                             region.bbox, shot, lines):
+                out.append((f"Roof image around the region (the same window, north up{what}):", str(shot)))
+        except Exception:
+            pass
+        return out
+
+    @staticmethod
+    def _outline_of(region: Region) -> list:
+        """Plan outline of the surface a re-plane region is about, from the assessment that raised it."""
+        try:
+            a, sid = V._LAST.get("value"), region.targets[0]
+            return [np.asarray(c.polygon.exterior.coords) for c in a.roofmap.cells if (c.source or c.id) == sid]
         except Exception:
             return []
-        if not seen:
-            return []
-        return [(f"DSM around the region ({f.px:g} m pixels, north up, 2 m margin; darkest {seen[0]:.1f} m, "
-                 f"lightest {seen[1]:.1f} m above ground" + (", the magenta outline is the part" if region.polylines else "")
-                 + "):", str(path))]
 
     @staticmethod
     def _patch_gap(model: SurfaceModel, mesh: Mesh, action: dict, building: dict, notes: list[str]):

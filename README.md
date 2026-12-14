@@ -168,7 +168,8 @@ for a queue). Per building:
    0.25 m and at the DSM's own pixel size. Two kinds of region are raised, worst first: a part the mesh
    lacks (mesh and DSM differ by more than 0.5 m over a connected area, across surface borders, and the
    DSM there is one plane: a terrace step, a skirt roof under a gable wall) and a surface whose DSM cells
-   are one plane that the mesh plane misses. The LLM answers `build_part` (the part is cut out along the
+   are one plane that the mesh plane misses. The LLM sees the part or the surface outlined in the mesh
+   pictures, in a close-up of the DSM and in the same window of the roof image, and answers `build_part` (the part is cut out along the
    DSM's line and stands level or on the DSM plane), `replane_surface`, or `dismiss` (equipment, a tree).
    Both edits work on a 2.5D roof map of the mesh (`roofmap.py`): the solid is made again from plan
    cells and planes, so neighbours keep their planes and walls appear where heights differ. Keep rule:
