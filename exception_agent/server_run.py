@@ -134,7 +134,10 @@ def run(a: argparse.Namespace) -> Path:
     else:
         llm = OpenAICompatLLM(a.base_url, a.model, a.api_key, a.json_mode, max_tokens=a.max_tokens,
                               vision=not a.no_vision, extra_body=a.extra_body)
-    gate = make_gate(a.scorer, a.score_min, a.max_faces)
+    # The 256-face limit is the generative model's sequence length. Meshes of the plane-fitting
+    # pipeline (--start-meshes) run without it unless --max-faces sets one.
+    max_faces = a.max_faces if a.max_faces is not None else (0 if a.start_meshes else None)
+    gate = make_gate(a.scorer, a.score_min, max_faces)
     repair = a.loop == "repair"
     default = RepairBudget() if repair else Budget()
     steps, minutes = a.steps or default.max_steps, a.minutes or default.max_minutes
@@ -227,8 +230,8 @@ def parser() -> argparse.ArgumentParser:
                    help="taito kit: directory of <case>.obj + origins.json to start from (plane-fitting "
                         "pipeline meshes) instead of the kit's gen_imageonly.obj (generative model)")
     p.add_argument("--max-faces", type=int,
-                   help="face limit of the gate and of q_faces (default 256, the generative model's "
-                        "sequence length); 0 = no limit")
+                   help="face limit of the gate and of q_faces; 0 = no limit. Default: 256 (the generative "
+                        "model's sequence length), no limit with --start-meshes")
     p.add_argument("--skip-preflight", action="store_true", help="do not check GET /models first")
     return p
 
