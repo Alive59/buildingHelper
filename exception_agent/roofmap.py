@@ -109,6 +109,18 @@ class RoofMap:
                 cells.append(Cell(sid if len(parts) == 1 else f"{sid}.{k + 1}", part, plane, sid))
         if not cells:
             raise RoofMapError("the mesh has no roof surface to make a roof map from")
+        # a hairline gap the surfaces leave between them (a steep or degenerate face of the mesh) would be
+        # a shaft down to the ground in the solid, with four walls on one corner: it goes to the cell
+        # with the longest common border. Courtyards are wider than SLIVER_W and stay open.
+        for g in _polygons(shapely.union_all([c.polygon for c in cells])):
+            for ring in g.interiors:
+                hole = shapely.Polygon(ring)
+                if hole.area <= 0 or 2 * hole.area / hole.length >= SLIVER_W:
+                    continue
+                best = max(cells, key=lambda c: shapely.intersection(c.polygon.boundary, hole.boundary).length)
+                merged = _polygons(_snap(shapely.union(best.polygon, hole)))
+                if len(merged) == 1:
+                    best.polygon = merged[0]
         return cls(cells, model.ground_z)
 
     # --- edits -------------------------------------------------------------------------------
@@ -318,10 +330,12 @@ class RoofMap:
                     wall(p, q, ground, max(za_p, ground), ground, max(za_q, ground))
                 continue
             zb_p, zb_q = cells[b][0].z(*P), cells[b][0].z(*Q)
-            dp, dq = za_p - zb_p, za_q - zb_q
-            if max(abs(dp), abs(dq)) <= MIN_WALL_M:
+            # heights compared as the vertices hold them (hkey joins heights one step apart): two planes
+            # that meet at one end of the edge within a step still get their wall triangle
+            dp, dq = hkey(p, za_p) - hkey(p, zb_p), hkey(q, za_q) - hkey(q, zb_q)
+            if dp == 0 and dq == 0:
                 continue                                    # same height along the edge: no wall
-            if dp >= -MIN_WALL_M and dq >= -MIN_WALL_M:     # this cell is the higher one
+            if dp >= 0 and dq >= 0:                         # this cell is the higher one
                 wall(p, q, zb_p, max(za_p, zb_p), zb_q, max(za_q, zb_q))
         F = [f for f in F if len(set(f)) == 3]
         return Mesh(V, F)

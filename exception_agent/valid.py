@@ -55,6 +55,7 @@ LEVEL_MESH_DEG = 2.0    # a mesh surface flatter than this is level
 SLOPE_WIDTH_M = 1.25    # keep-type: a sloped part is at least this wide
 COARSE_M = 0.25
 SCRAP_W = 0.2           # a strip narrower than this that a cut leaves of a surface goes with the part
+SAME_SHARE = 0.005      # a remainder whose inlier share moves by less than this fits its plane as before
 SIMPLIFY_M = 0.3        # the part's outline (0.25 m cells) is straightened by up to this
 MODES = ("keep-type", "follow-dsm")
 
@@ -365,7 +366,7 @@ class Val:
         worse = [o for o in olds if not ((o["valid_after"] is True) if o["replaned"] else
                                          (o["valid_after"] is not False
                                           or (low(o["share_after"]) is not None and low(o["share_before"]) is not None
-                                              and low(o["share_after"]) >= low(o["share_before"]) - 1e-9)))]
+                                              and low(o["share_after"]) >= low(o["share_before"]) - SAME_SHARE)))]
         out.update(new=news, old=olds, new_valid=bool(new_ok), q_up=bool(rise), worse=[o["sid"] for o in worse],
                    keep=bool(new_ok and rise and not worse))
         return out

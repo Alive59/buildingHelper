@@ -87,3 +87,33 @@ def test_a_part_off_the_roof_is_refused():
         rm.cut(shapely.box(20, 20, 22, 22), level(3.0))
     with pytest.raises(RoofMapError):
         rm.replane("R99", level(3.0))
+
+
+def test_two_planes_that_meet_at_one_end_of_their_edge_within_a_height_step_get_their_wall():
+    # case09 of the Taito set: R7 and R10 are 0.1 mm apart at the north end of their common edge
+    from exception_agent.roofmap import Cell
+    from exception_agent.gate import structure_defects
+    from exception_agent.surfaces import weld
+    a, b = (5.6656, 2.9545), (5.5106, 1.7795)
+    k = (3.83578 - 3.10022) / (a[1] - b[1])
+    rm = RoofMap([Cell("R7", shapely.Polygon([a, b, (3.5, 1.7795), (3.5, 2.9545)]), level(3.83567)),
+                  Cell("R10", shapely.Polygon([a, (7.5, 2.9545), (7.5, 1.7795), b]), (0.0, k, 3.83578 - k * a[1]))])
+    out = weld(rm.to_mesh())
+    assert not sum(structure_defects(out).values())
+    assert out.top_z_at(4.5, 2.0) == pytest.approx(3.83567, abs=1e-3) and out.top_z_at(6.5, 1.8) < 3.2
+
+
+def test_a_hairline_gap_between_roof_surfaces_is_closed_and_a_courtyard_stays_open():
+    from exception_agent.roofmap import Cell
+    from exception_agent.gate import structure_defects
+    from exception_agent.surfaces import weld
+    gap = shapely.Polygon([(5, 2), (5.0008, 5), (5, 8)])                     # 0.8 mm wide, a shaft to the ground
+    yard = shapely.box(7, 4, 8, 6)
+    shaft = RoofMap([Cell("A", shapely.box(0, 0, 5, 10), level(5.0)),
+                     Cell("B", shapely.box(5, 0, 10, 10).difference(gap).difference(yard), level(6.0))]).to_mesh()
+    rm = RoofMap.from_model(build_model(weld(shaft), 0.0))
+    holes = [shapely.Polygon(r) for r in rm.plan().interiors]
+    assert len(holes) == 1 and holes[0].area == pytest.approx(2.0, abs=1e-3)
+    out = weld(rm.to_mesh())
+    assert not sum(structure_defects(out).values())
+    assert out.top_z_at(4.9, 5) == pytest.approx(5.0) and out.top_z_at(5.1, 5) == pytest.approx(6.0)
