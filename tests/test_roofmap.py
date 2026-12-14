@@ -117,3 +117,64 @@ def test_a_hairline_gap_between_roof_surfaces_is_closed_and_a_courtyard_stays_op
     out = weld(rm.to_mesh())
     assert not sum(structure_defects(out).values())
     assert out.top_z_at(4.9, 5) == pytest.approx(5.0) and out.top_z_at(5.1, 5) == pytest.approx(6.0)
+
+
+def faces_on_ground(mesh):
+    v = np.asarray(mesh.vertices)
+    return [f for f in mesh.faces if np.abs(v[list(f)][:, 2]).max() < 1e-9]
+
+
+def test_the_bottom_is_one_area_under_the_outline_however_many_cells_the_roof_has():
+    rm = RoofMap.from_model(build_model(build(spec("flat"), FP, 0.0), 0.0))
+    rm.cut(shapely.box(2, 1, 5, 4.5), level(3.0))
+    rm.cut(shapely.box(6, 2, 8, 4), level(6.5))
+    out = rm.to_mesh()
+    sound(out)
+    assert len(faces_on_ground(out)) == 2                 # a rectangle: two triangles, no vertex under the parts
+    used = {i for f in out.faces for i in f}
+    assert all(z > 0 or i in used for i, (_, _, z) in enumerate(out.vertices))
+
+
+def test_a_courtyard_stays_open_in_the_one_bottom():
+    from exception_agent.roofmap import Cell
+    yard = shapely.box(4, 4, 6, 6)
+    rm = RoofMap([Cell("A", shapely.box(0, 0, 5, 10).difference(yard), level(5.0)),
+                  Cell("B", shapely.box(5, 0, 10, 10).difference(yard), level(6.0))])
+    out = rm.to_mesh()
+    sound(out)
+    assert out.top_z_at(5, 5) is None and out.top_z_at(2, 5) == pytest.approx(5.0)
+    ground = shapely.union_all([shapely.Polygon(np.asarray(out.vertices)[list(f)][:, :2]) for f in faces_on_ground(out)])
+    assert ground.area == pytest.approx(96.0, abs=1e-6)
+
+
+def test_corners_a_millimetre_apart_are_one_corner_and_leave_no_sliver():
+    rm = RoofMap.from_model(build_model(build(spec("flat"), FP, 0.0), 0.0))
+    rm.cut(shapely.box(2, 1, 5, 4.5), level(3.0), "a")
+    rm.cut(shapely.box(5.001, 1.001, 7, 4.5), level(4.0), "b")      # 1 mm off the first part's corners
+    out = rm.to_mesh()
+    sound(out)
+    v = np.asarray(out.vertices)
+    shortest = min(np.linalg.norm(v[a] - v[b]) for f in out.faces for a, b in zip(f, f[1:] + f[:1]))
+    assert shortest > 0.005
+
+
+def test_heights_a_few_millimetres_apart_at_a_border_are_one_height_and_get_no_hairline_wall():
+    from exception_agent.roofmap import Cell
+    rm = RoofMap([Cell("A", shapely.box(0, 0, 5, 10), level(5.0)),
+                  Cell("B", shapely.box(5, 0, 10, 10), (0.2, 0.0, 4.003))])        # 5.003 m along x = 5
+    out = rm.to_mesh()
+    sound(out)
+    v = np.asarray(out.vertices)
+    assert not [f for f in out.faces if np.abs(v[list(f)][:, 0] - 5.0).max() < 1e-9]      # no wall on the border
+    assert out.top_z_at(7.5, 5) == pytest.approx(5.5, abs=0.01)
+
+
+def test_a_needle_a_hair_wide_along_a_whole_border_does_not_join_the_part():
+    # the opening leaves hair-wide strips along a slanted border; taken as needles they made the part two pieces
+    from exception_agent.roofmap import Cell
+    slant = [(5.0, 0.0), (5.0003, 10.0)]
+    rm = RoofMap([Cell("A", shapely.Polygon([(0, 0), slant[0], slant[1], (0, 10)]), level(5.0)),
+                  Cell("B", shapely.Polygon([slant[0], (10, 0), (10, 10), slant[1]]), (0.3, 0.0, 3.5))])
+    rm.cut(shapely.Polygon([(3, 2), (5.2, 2), (5.2, 6), (3, 6)]), level(4.0), scrap_w=0.2)
+    assert len(rm.last_cut) == 1
+    sound(rm.to_mesh())

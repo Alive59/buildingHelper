@@ -25,9 +25,11 @@ from .surfaces import SurfaceModel
 
 GRID_M = 1e-4          # plan coordinates are snapped to this grid
 NODE_M = 2.5e-4        # a corner of one cell this close to an edge of another is a vertex of that edge
+WELD_M = 0.01          # corners of the plan closer than this are one corner (PLATEAU vertex proximity, 0.01 m)
 SLIVER_M2 = 0.05       # a piece a cut leaves that is smaller than this goes with the part cut out
 SLIVER_W = 0.05        # ...or narrower than this (2 * area / perimeter)
-MIN_WALL_M = 1e-4      # heights closer than this are one height
+Z_M = 1e-4             # heights are kept on this grid
+MIN_WALL_M = 0.01      # heights at one corner closer than this are one height: no hairline wall, no sliver face
 
 
 class RoofMapError(ValueError):
@@ -163,11 +165,12 @@ class RoofMap:
                 kept.append(c)
                 continue
             left = _snap(shapely.difference(c.polygon, part))
+            # (what the opening leaves along a whole border, a fraction of a millimetre wide, is no needle)
             # a needle the cut leaves between the part and a border (narrower than scrap_w) would pinch
             # the solid where it runs out: it goes with the part, like a scrap
             wide = shapely.buffer(shapely.buffer(left, -scrap_w / 2, join_style="mitre"), scrap_w / 2, join_style="mitre")
             needles = [n for n in _polygons(_snap(shapely.difference(left, wide)))
-                       if n.area > 1e-4 and shapely.dwithin(n, part, 2 * GRID_M)]
+                       if n.area > 1e-4 and 2 * n.area / n.length > NODE_M and shapely.dwithin(n, part, 2 * GRID_M)]
             if needles:
                 part = _snap(shapely.union_all([part, *needles]))
                 left = _snap(shapely.difference(c.polygon, part))
@@ -234,11 +237,61 @@ class RoofMap:
             left = {}
             for ci, rs in enumerate(rings):
                 for ring in rs:
+                    if len(ring) < 3:
+                        continue
                     for k in range(len(ring)):
                         left[(key(*ring[k]), key(*ring[(k + 1) % len(ring)]))] = ci
             return left
 
+        def despike(ring: np.ndarray) -> np.ndarray:
+            """A ring without repeated corners and without a run out and back along one edge."""
+            pts = [p for p in ring]
+            changed = True
+            while changed and len(pts) >= 3:
+                changed = False
+                for k in range(len(pts)):
+                    a, b, c = pts[k - 1], pts[k], pts[(k + 1) % len(pts)]
+                    if key(*a) == key(*b):
+                        del pts[k]
+                        changed = True
+                        break
+                    if key(*a) == key(*c):
+                        for j in sorted({k, (k + 1) % len(pts)}, reverse=True):
+                            del pts[j]
+                        changed = True
+                        break
+            return np.asarray(pts).reshape(-1, 2)
+
+        def despike_all():
+            for rs in rings:
+                for i, ring in enumerate(rs):
+                    rs[i] = despike(ring)
+
+        def weld_nodes():
+            """Corners closer than WELD_M are one corner, in every ring: a notch or a step of a
+            millimetre that a cut leaves would be a sliver face, or two corners that never pair."""
+            grid = np.unique(np.round(np.vstack([r for rs in rings for r in rs]) / GRID_M).astype(np.int64), axis=0)
+            where = shapely.points(grid * GRID_M)
+            a, b = shapely.STRtree(where).query(where, predicate="dwithin", distance=WELD_M)
+            parent = list(range(len(grid)))
+
+            def find(i):
+                while parent[i] != i:
+                    parent[i] = parent[parent[i]]
+                    i = parent[i]
+                return i
+            for i, j in zip(a.tolist(), b.tolist()):
+                ri, rj = find(i), find(j)
+                if ri != rj:
+                    parent[max(ri, rj)] = min(ri, rj)
+            node = {tuple(g): grid[find(i)] * GRID_M for i, g in enumerate(grid.tolist())}
+            for rs in rings:
+                for i, ring in enumerate(rs):
+                    rs[i] = despike(np.asarray([node[key(*p)] for p in ring]))
+
+        weld_nodes()
         insert(np.zeros((0, 2)))
+        despike_all()
         # where the planes of two neighbours cross along their common edge, the wall between
         # them changes side: a vertex goes there
         left, cross = edges(), []
@@ -253,34 +306,83 @@ class RoofMap:
                 cross.append(P + (Q - P) * dp / (dp - dq))
         if cross:
             insert(np.asarray(cross))
+            despike_all()
             left = edges()
 
         V: list[tuple[float, float, float]] = []
         index: dict[tuple[int, int, int], int] = {}
         heights: dict[tuple[int, int], set[int]] = {}
-        zkey = lambda z: round(float(z) / MIN_WALL_M)
+        zkey = lambda z: round(float(z) / Z_M)
+        span = max(1, round(MIN_WALL_M / Z_M))
 
         def hkey(k, z) -> int:
-            """Height key at node `k`; a height one step from one that is there is that one."""
-            zk, have = zkey(z), heights.get(k, ())
-            for near in (zk, zk - 1, zk + 1):
-                if near in have:
-                    return near
-            return zk
+            """Height key at node `k`; a height within MIN_WALL_M of one that is there is that one."""
+            zk = zkey(z)
+            near = [h for h in heights.get(k, ()) if abs(h - zk) <= span]
+            return min(near, key=lambda h: (abs(h - zk), h)) if near else zk
 
         def vertex(k, z) -> int:
             full = (k[0], k[1], hkey(k, z))
             if full not in index:
                 index[full] = len(V)
-                V.append((k[0] * GRID_M, k[1] * GRID_M, full[2] * MIN_WALL_M))
+                V.append((k[0] * GRID_M, k[1] * GRID_M, full[2] * Z_M))
                 heights.setdefault(k, set()).add(full[2])
             return index[full]
 
         F: list[tuple[int, int, int]] = []
         ground = self.ground_z
+
+        def one_bottom():
+            """The bottom as one area under the whole outline: triangles as node keys, and the
+            outline's nodes. None when the outline does not chain into simple rings (it touches
+            itself at a node); every cell then gets its own bottom."""
+            nxt: dict = {}
+            for (p, q) in left:
+                if (q, p) not in left:
+                    if p in nxt:
+                        return None
+                    nxt[p] = q
+            loops, seen = [], set()
+            for start in nxt:
+                if start in seen:
+                    continue
+                loop, at = [], start
+                while at not in seen:
+                    seen.add(at)
+                    loop.append(at)
+                    at = nxt.get(at)
+                    if at is None:
+                        return None
+                if at != start or len(loop) < 3:
+                    return None
+                loops.append(loop)
+            xy = lambda loop: np.asarray(loop, dtype=float) * GRID_M
+            area = lambda c: 0.5 * float(np.sum(c[:, 0] * np.roll(c[:, 1], -1) - np.roll(c[:, 0], -1) * c[:, 1]))
+            outer = [shapely.Polygon(xy(lp)) for lp in loops if area(xy(lp)) > 0]
+            holes = [shapely.Polygon(xy(lp)) for lp in loops if area(xy(lp)) < 0]
+            tris = []
+            for o in outer:
+                if not o.is_valid:
+                    return None
+                poly = shapely.Polygon(o.exterior, [h.exterior for h in holes if o.contains(h.representative_point())])
+                if not poly.is_valid:
+                    return None
+                for tri in shapely.get_parts(shapely.constrained_delaunay_triangles(poly)):
+                    c = np.asarray(tri.exterior.coords)[:3]
+                    if area(c) < 0:
+                        c = c[::-1]
+                    ks = tuple(key(x, y) for x, y in c)
+                    if len(set(ks)) < 3 or any(k not in nxt for k in ks):
+                        return None
+                    tris.append(ks)
+            return tris, set(nxt)
+
+        whole = one_bottom()
         # top and bottom faces; every ring vertex is registered before the walls are made
         for ci, (cell, _) in enumerate(cells):
-            rs = rings[ci]
+            rs = rings[ci] = [r for k, r in enumerate(rings[ci]) if k == 0 or len(r) >= 3]
+            if len(rs[0]) < 3:
+                continue                                    # a cell that ran out to nothing when corners were joined
             if any(len(r) < 3 for r in rs):
                 raise RoofMapError(f"cell {cell.id} lost a ring while its edges were matched")
             poly = shapely.Polygon(rs[0], rs[1:])
@@ -290,7 +392,8 @@ class RoofMap:
                 for x, y in ring:
                     k = key(x, y)
                     vertex(k, cell.z(k[0] * GRID_M, k[1] * GRID_M))
-                    vertex(k, ground)
+                    if whole is None or k in whole[1]:
+                        vertex(k, ground)
             for tri in shapely.get_parts(shapely.constrained_delaunay_triangles(poly)):
                 c = np.asarray(tri.exterior.coords)[:3]
                 if 0.5 * ((c[1, 0] - c[0, 0]) * (c[2, 1] - c[0, 1]) - (c[2, 0] - c[0, 0]) * (c[1, 1] - c[0, 1])) < 0:
@@ -301,8 +404,10 @@ class RoofMap:
                 top = tuple(vertex(k, cell.z(k[0] * GRID_M, k[1] * GRID_M)) for k in ks)
                 if len(set(top)) == 3:
                     F.append(top)
-                bottom = tuple(vertex(k, ground) for k in reversed(ks))
-                F.append(bottom)
+                if whole is None:
+                    F.append(tuple(vertex(k, ground) for k in reversed(ks)))
+        if whole is not None:
+            F.extend(tuple(vertex(k, ground) for k in reversed(ks)) for ks in whole[0])
 
         def chain(k, lo, hi) -> list[int]:
             """Vertices on the vertical line at `k` from height lo to hi, every one that exists."""
