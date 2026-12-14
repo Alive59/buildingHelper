@@ -66,7 +66,7 @@ with model, settings and git commit). Bring back that one zip.
   map image and building height, labelled as ground truth); the footprint, roof image and gate
   do not change. Use it with its own `--out` and `--queue` to compare with the default `--dsm pred`.
 - `--kit taito` imports the Taito over-256 kit (`eval12_over256/taito_inputs12_over256_1127`): GT
-  footprint (regularized, holes dropped), the ortho cropped to it, the measured `dsm.tif` minus
+  footprint (regularized by default, courtyards kept as holes), the ortho cropped to it, the measured `dsm.tif` minus
   `dsm_ground_m` as the height samples and image, `gen_imageonly.obj` (the generative model's mesh) as the prior attempt. Needs Pillow.
 - `--start-meshes DIR` (taito kit) starts from the plane-fitting pipeline's meshes instead of the
   generative model's: `DIR/<case>.obj`, z up, metres, +x east, +y north, and `DIR/origins.json` =
