@@ -21,7 +21,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from .config import Budget, RepairBudget, NO_FACE_LIMIT
+from .config import Budget, RepairBudget, NO_FACE_LIMIT, GateThresholds
 from .gate import SCORERS, make_gate
 from .harness import Harness
 from .import_cases import import_case
@@ -139,7 +139,10 @@ def run(a: argparse.Namespace) -> Path:
     # without it unless --max-faces sets one.
     gt_dsm = a.kit == "taito" or a.dsm == "gt" or bool(a.start_meshes)
     max_faces = a.max_faces if a.max_faces is not None else (0 if gt_dsm else None)
-    gate = make_gate(a.scorer, a.score_min, max_faces)
+    try:
+        gate = make_gate(a.scorer, a.score_min, max_faces, a.pass_mark)
+    except ValueError as e:
+        raise SetupError(str(e)) from e
     repair = a.loop == "repair"
     default = RepairBudget() if repair else Budget()
     steps, minutes = a.steps or default.max_steps, a.minutes or default.max_minutes
@@ -235,6 +238,9 @@ def parser() -> argparse.ArgumentParser:
                    help="face limit of the gate and of q_faces; 0 = no limit. Default: 256 (the generative "
                         "model's sequence length), no limit on the GT DSM branch (--dsm gt, --kit taito, "
                         "--start-meshes)")
+    p.add_argument("--pass-mark", type=float,
+                   help=f"repair loop: pass mark of the GT-free sub-scores (default {GateThresholds().intrinsic_min:g}). "
+                        "The loop works on a mesh until every sub-score reaches it; the final gate is not changed")
     p.add_argument("--skip-preflight", action="store_true", help="do not check GET /models first")
     return p
 

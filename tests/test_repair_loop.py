@@ -669,3 +669,14 @@ def test_the_face_limit_can_be_switched_off():
     assert IntrinsicScorer(replace(GateThresholds(), max_faces=8))(box, b).subscores["q_faces"] < 1.0
     report = IntrinsicScorer(th)(box, b)
     assert report.subscores["q_faces"] == 1.0 and "no limit" in " ".join(report.lines())
+
+
+def test_a_higher_pass_mark_keeps_the_loop_working_on_a_mesh_that_passes_0_8(tmp_path):
+    assert make_gate("stub", intrinsic_min=0.95).thresholds.intrinsic_min == 0.95
+    with pytest.raises(ValueError):
+        make_gate("stub", intrinsic_min=1.5)
+    low = build(spec("gable", 2.0, eave=4.8), FP, 0.0)          # 0.2 m under the DSM everywhere
+    q = IntrinsicScorer(GateThresholds(), FitParams(dsm_offset="none"))(low, building()).subscores["q_fitH"]
+    assert 0.8 < q < 0.99
+    report = IntrinsicScorer(make_gate("stub", intrinsic_min=0.99).thresholds, FitParams(dsm_offset="none"))(low, building())
+    assert not report.passed and report.regime_order() == ["geometry"]

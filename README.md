@@ -79,6 +79,11 @@ with model, settings and git commit). Bring back that one zip.
   default is 256, the generative model's sequence length, and no limit on the GT DSM branch
   (`--dsm gt`, `--kit taito`, `--start-meshes`; the plane-fitting meshes have 224 to 848 faces).
   `calibrate` takes the same option (default 256).
+- `--pass-mark X` raises the pass mark of the GT-free sub-scores (default 0.8), so the repair loop
+  keeps working on meshes whose sub-scores already pass 0.8 (the plane-fitting meshes: `q_fitH` 0.90 to
+  0.98, `q_fitP` above 0.99). The final gate does not change, and it judges the last mesh whether or
+  not the mark was reached. GT meshes reach `q_fitH` 0.84 to 0.96 on the Taito DSM, so a mark above
+  about 0.96 asks for a closer fit to the DSM than the GT has.
 - An existing `runs/qwen12` is never overwritten: `--fresh` moves it to
   `runs/qwen12.prev-<time>` first.
 

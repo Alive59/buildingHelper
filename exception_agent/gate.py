@@ -181,7 +181,8 @@ def pass_conditions(th: GateThresholds, score_name: str = "brice") -> list[str]:
 SCORERS = ("stub", "bmqi", "bmqi-noref")
 
 
-def make_gate(scorer: str = "stub", score_min: float | None = None, max_faces: int | None = None) -> StandInGate:
+def make_gate(scorer: str = "stub", score_min: float | None = None, max_faces: int | None = None,
+              intrinsic_min: float | None = None) -> StandInGate:
     """stub: placeholder height score ("brice" check); bmqi: BMQI LoD2 against the hidden GT
     mesh; bmqi-noref: BMQI LoD2 without a reference. score_min overrides the threshold."""
     from dataclasses import replace
@@ -197,4 +198,8 @@ def make_gate(scorer: str = "stub", score_min: float | None = None, max_faces: i
         th = replace(th, **{f"{name}_min": score_min})
     if max_faces is not None:
         th = replace(th, max_faces=max_faces if max_faces > 0 else NO_FACE_LIMIT)     # 0: no limit
+    if intrinsic_min is not None:
+        if not 0.0 < intrinsic_min <= 1.0:
+            raise ValueError(f"the GT-free pass mark must be above 0 and at most 1, got {intrinsic_min}")
+        th = replace(th, intrinsic_min=intrinsic_min)
     return StandInGate(th, sim, name)
