@@ -36,6 +36,8 @@ _REGION_MIX = 0.55
 _STRIPE_PX = 5                               # width of the stripes on a marked face seen from behind
 _REGION_LINE = (170.0, 0.0, 0.0)
 _MAGENTA = (255.0, 0.0, 255.0)
+_CYAN = (0.0, 200.0, 255.0)                  # the building outline in the close-ups
+_OUTSIDE = np.array([70.0, 110.0, 200.0])    # blue tint of what lies outside the building in the DSM close-up
 _OUTLINE = (60.0, 60.0, 60.0)
 _TEXT = (20.0, 20.0, 20.0)
 _BOX_EDGE = (110.0, 110.0, 110.0)
@@ -492,12 +494,29 @@ def _zoom_is_useful(model: SurfaceModel, bbox, share: float = 0.6) -> bool:
     return max(abs(x1 - x0), abs(y1 - y0)) < share * extent
 
 
+def _window_lines(lines, cx: float, cy: float, half: float, size: int) -> list:
+    out = []
+    for line in lines or ():
+        q = np.asarray(line, dtype=float).reshape(-1, 2)
+        u, v = (q[:, 0] - (cx - half)) / (2 * half) * size, ((cy + half) - q[:, 1]) / (2 * half) * size
+        out += [(u[i], v[i], 0.0, u[i + 1], v[i + 1], 0.0) for i in range(len(q) - 1)]
+    return out
+
+
+def _rings(footprint) -> list:
+    """Outer and inner rings of a shapely polygon (or of several) as lists of x, y."""
+    parts = getattr(footprint, "geoms", [footprint])
+    return [np.asarray(r.coords)[:, :2] for g in parts for r in (g.exterior, *g.interiors)]
+
+
 def dsm_closeup(z: np.ndarray, x0: float, y0: float, cell: float, bbox, path: Path, polylines=(),
-                size: int = 448, margin_m: float = 2.0) -> tuple[float, float] | None:
+                size: int = 448, margin_m: float = 2.0, footprint=None) -> tuple[float, float] | None:
     """Write a grey picture of DSM heights around `bbox` = (xmin, ymin, xmax, ymax), north up,
     lighter = higher, stretched over the heights in and within 1 m of the box; `polylines` (lists of x, y) in
-    magenta. `z` has row 0 = south, `x0`, `y0` its south-west corner. Returns the darkest and
-    the lightest height, or None when the window holds no DSM."""
+    magenta. `z` has row 0 = south, `x0`, `y0` its south-west corner. With `footprint` (a
+    shapely polygon) the stretch uses only heights inside the building, what lies outside it is
+    tinted blue and its outline is cyan. Returns the darkest and the lightest height, or None
+    when the window holds no DSM."""
     xa, ya, xb, yb = (float(c) for c in bbox)
     half = max(xb - xa, yb - ya) / 2 + margin_m
     cx, cy = (xa + xb) / 2, (ya + yb) / 2
@@ -511,26 +530,32 @@ def dsm_closeup(z: np.ndarray, x0: float, y0: float, cell: float, bbox, path: Pa
     # the grey scale spans the heights in and just around the box, not the ground beside the building
     near = ((np.abs(cx - half + px - cx) <= (xb - xa) / 2 + 1.0)[None, :]
             & (np.abs(cy + half - px - cy) <= (yb - ya) / 2 + 1.0)[:, None] & np.isfinite(h))
+    outside = None
+    if footprint is not None:
+        import shapely
+        wx, wy = np.meshgrid(cx - half + px, cy + half - px)
+        outside = ~shapely.contains_xy(footprint, wx, wy)
+        if (near & ~outside).any():
+            near &= ~outside
     lo, hi = (float(v) for v in np.nanpercentile(h[near] if near.any() else h, [2, 98]))
     lo, hi = lo - 0.3, hi + 0.3
     grey = 40 + 200 * np.clip((np.nan_to_num(h, nan=lo) - lo) / max(hi - lo, 0.05), 0, 1)
     img = np.repeat(grey[:, :, None], 3, axis=2)
+    if outside is not None:
+        img[outside] = 0.45 * img[outside] + 0.55 * _OUTSIDE
+        _draw_lines(img, _window_lines(_rings(footprint), cx, cy, half, size), _CYAN, 2)
     img[~np.isfinite(h)] = _WHITE
-    lines = []
-    for line in polylines or ():
-        q = np.asarray(line, dtype=float).reshape(-1, 2)
-        u, v = (q[:, 0] - (cx - half)) / (2 * half) * size, ((cy + half) - q[:, 1]) / (2 * half) * size
-        lines += [(u[i], v[i], 0.0, u[i + 1], v[i + 1], 0.0) for i in range(len(q) - 1)]
-    _draw_lines(img, lines, _MAGENTA, 2)
+    _draw_lines(img, _window_lines(polylines, cx, cy, half, size), _MAGENTA, 2)
     write_rgb_png(img, Path(path))
     return lo, hi
 
 
 def image_closeup(image_path: Path, frame, bbox, path: Path, polylines=(), size: int = 448,
-                  margin_m: float = 2.0) -> bool:
+                  margin_m: float = 2.0, footprint=None) -> bool:
     """Write the part of a north-up picture around `bbox` = (xmin, ymin, xmax, ymax), enlarged,
-    with `polylines` (lists of x, y) in magenta. `frame` = (x of the picture's west edge, y of
-    its north edge, metres per pixel). False when the window lies off the picture."""
+    with `polylines` (lists of x, y) in magenta and the outline of `footprint` (a shapely
+    polygon) in cyan. `frame` = (x of the picture's west edge, y of its north edge, metres per
+    pixel). False when the window lies off the picture."""
     from PIL import Image
     x_west, y_north, mpp = (float(v) for v in frame)
     xa, ya, xb, yb = (float(c) for c in bbox)
@@ -541,11 +566,8 @@ def image_closeup(image_path: Path, frame, bbox, path: Path, polylines=(), size:
     if box[2] <= 0 or box[3] <= 0 or box[0] >= src.width or box[1] >= src.height:
         return False
     img = np.asarray(src.crop(tuple(int(round(v)) for v in box)).resize((size, size), Image.BICUBIC), dtype=float)
-    lines = []
-    for line in polylines or ():
-        q = np.asarray(line, dtype=float).reshape(-1, 2)
-        u, v = (q[:, 0] - (cx - half)) / (2 * half) * size, ((cy + half) - q[:, 1]) / (2 * half) * size
-        lines += [(u[i], v[i], 0.0, u[i + 1], v[i + 1], 0.0) for i in range(len(q) - 1)]
-    _draw_lines(img, lines, _MAGENTA, 2)
+    if footprint is not None:
+        _draw_lines(img, _window_lines(_rings(footprint), cx, cy, half, size), _CYAN, 2)
+    _draw_lines(img, _window_lines(polylines, cx, cy, half, size), _MAGENTA, 2)
     write_rgb_png(img, Path(path))
     return True

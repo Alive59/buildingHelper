@@ -146,6 +146,7 @@ class Frame:
     def __init__(self, zn: np.ndarray, px: float, x0: float, y0: float, footprint, offset: float = 0.0):
         shapely, _ = _deps()
         self.px = float(px)
+        self.footprint = footprint
         self.K = K = max(1, int(round(COARSE_M / px)))
         self.C = K * self.px
         self.ny, self.nx = ny, nx = zn.shape[0] // K, zn.shape[1] // K

@@ -278,3 +278,23 @@ def test_a_dismissed_surfaces_region_leaves_its_place_with_the_loop(tmp_path):
         RepairHarness._same_place = keep
     places = seen[0]._dismissed_places
     assert [step for step, _, _ in places] == [1, 2] and places[0][1].area > 2 and places[1][2] == "a tree"
+
+
+def test_the_closeups_show_the_building_outline_and_the_dsm_scale_leaves_the_ground_out(tmp_path):
+    """case03: the terrace was the darkest grey of its close-up and was read as ground."""
+    PIL = pytest.importorskip("PIL")
+    from PIL import Image
+    from exception_agent.region_render import image_closeup
+    fp, box = shapely.Polygon(FP), (3, 0, 9, 3)             # window: x 1 to 11, y -3.5 to 6.5
+    seen = dsm_closeup(grid(terrace_and_skirt), X0, Y0, PX, box, tmp_path / "d.png", footprint=fp)
+    assert 3.0 < seen[0] < 3.6                              # the ground at 0 m beside the wall is not in the scale
+    shot = np.asarray(Image.open(tmp_path / "d.png").convert("RGB")).astype(int)
+    px = lambda x, y: shot[int((6.5 - y) / 10 * 448), int((x - 1) / 10 * 448)]
+    ground, terrace, roof_ = px(6, -0.6), px(6, 1.5), px(6, 5)
+    assert ground[2] > ground[0] + 40                       # outside the building: blue
+    assert abs(terrace[0] - terrace[2]) < 3 and abs(roof_[0] - roof_[2]) < 3 and roof_[0] > terrace[0] + 60
+    assert tuple(px(6, 0.0)) == (0, 200, 255)               # the outline along the south wall: cyan
+    Image.fromarray(np.full((140, 220, 3), 90, dtype=np.uint8)).save(tmp_path / "roof.png")
+    assert image_closeup(tmp_path / "roof.png", (-1.0, 13.0, 0.1), box, tmp_path / "c.png", footprint=fp)
+    roof_shot = np.asarray(Image.open(tmp_path / "c.png").convert("RGB"))
+    assert tuple(roof_shot[int(6.5 / 10 * 448), 224]) == (0, 200, 255) and tuple(roof_shot[100, 224]) == (90, 90, 90)

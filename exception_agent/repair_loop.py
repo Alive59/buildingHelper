@@ -435,13 +435,16 @@ class RepairHarness(Harness):
         lines = [np.asarray(line)[:, :2] for line in region.polylines] or RepairHarness._outline_of(region)
         what = (", the magenta outline is the part" if region.polylines else
                 ", the magenta outline is the surface" if lines else "")
-        out = []
+        out, fp = [], None
         try:
             f = V.frame_of(building)
-            seen = f and dsm_closeup(f.Zn, f.xn[0] - f.px / 2, f.yn[0] - f.px / 2, f.px, region.bbox, path, lines)
+            fp = f and f.footprint
+            seen = f and dsm_closeup(f.Zn, f.xn[0] - f.px / 2, f.yn[0] - f.px / 2, f.px, region.bbox, path, lines,
+                                     footprint=fp)
             if seen:
-                out.append((f"DSM around the region ({f.px:g} m pixels, north up, 2 m margin; darkest {seen[0]:.1f} m, "
-                            f"lightest {seen[1]:.1f} m above ground{what}):", str(path)))
+                out.append((f"DSM around the region ({f.px:g} m pixels, north up, 2 m margin; inside the building "
+                            f"darkest {seen[0]:.1f} m, lightest {seen[1]:.1f} m above ground; the cyan line is the "
+                            f"building outline and what lies outside it is tinted blue{what}):", str(path)))
         except Exception:
             pass
         # the same window of the roof image: what stands there, a roof surface or something on the roof
@@ -449,8 +452,10 @@ class RepairHarness(Harness):
             refs = building.get("refs") or {}
             shot = path.with_name(path.stem.replace("_dsm", "_roof") + ".png")
             if image_closeup(Path(building.get("_queue_dir", ".")) / refs["roof_image"], refs["roof_image_frame"],
-                             region.bbox, shot, lines):
-                out.append((f"Roof image around the region (the same window, north up{what}):", str(shot)))
+                             region.bbox, shot, lines, footprint=fp):
+                out.append(("Roof image around the region (the same window, north up"
+                            + (", the cyan line is the building outline" if fp is not None else "") + f"{what}):",
+                            str(shot)))
         except Exception:
             pass
         return out

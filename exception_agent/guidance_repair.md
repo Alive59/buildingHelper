@@ -61,9 +61,11 @@ racks), a tree crown over the roof, or something that crosses the building outli
 roof surface, however flat the DSM is on top of it: dismiss it and say what you see. The
 harness keeps the edit only if the surface built is valid in the DSM.
 Three facts about these pictures and numbers:
-- Every region lies inside the building outline, at least 0.3 m from it. Heights are metres
-  above the ground of this building, so a level area a few metres up is a low roof or a
-  terrace, not the ground.
+- Every region lies inside the building outline, at least 0.3 m from it. The outline is cyan
+  in both close-ups, and what lies outside it is tinted blue in the DSM close-up. Heights are
+  metres above the ground of this building, and the grey scale of the DSM close-up spans only
+  the heights inside the building: its darkest grey is the lowest roof in the window, not the
+  ground. A level area a few metres up is a low roof or a terrace.
 - The roof image is not a true ortho: high roofs lean, and a roof edge in the image can sit up
   to about 1 m from the step the DSM shows. The DSM and the magenta outline are in place; an
   eave or a neighbour drawn over the outline in the image is not proof that the region is
