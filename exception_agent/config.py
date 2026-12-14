@@ -37,6 +37,9 @@ class RepairBudget:
     roof_type: str = "evidence"
     roof_type_share: float = 0.02
     roof_type_evidence: float = 0.5
+    # The surfaces regime (valid.py; needs the building's DSM grid): "auto" = "follow-dsm" for a measured or
+    # ground-truth DSM and "keep-type" for a predicted one; "off" = the loop never raises it.
+    surfaces: str = "auto"
 
 
 @dataclass(frozen=True)

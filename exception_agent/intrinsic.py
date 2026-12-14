@@ -162,6 +162,11 @@ class IntrinsicScorer:
             data["q_topo"] = counts
             if sum(counts.values()):
                 subs["q_topo"] = min(subs.get("q_topo", 1.0), 0.9999)     # never exactly 1; BMQI's value otherwise
+        if n and building.get("surfaces_mode"):
+            # Valid surfaces in the DSM (valid.py): reported, not a sub-score. q_valid rises a little for
+            # a plane that averages two real surfaces, so the surfaces regime judges per surface.
+            from .valid import summary_of
+            data["valid"] = summary_of(mesh, building)
         subs["q_faces"] = 1.0 if n <= th.max_faces else th.max_faces / n
         subs = {k: round(float(v), 4) for k, v in subs.items()}
         return IntrinsicReport(subs, soft_min(subs.values()), n, th.max_faces, th.intrinsic_min, self.mode, data)

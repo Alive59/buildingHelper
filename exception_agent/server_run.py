@@ -147,14 +147,15 @@ def run(a: argparse.Namespace) -> Path:
     default = RepairBudget() if repair else Budget()
     steps, minutes = a.steps or default.max_steps, a.minutes or default.max_minutes
     budget = (RepairBudget(steps, minutes, max_rebuilds=default.max_rebuilds if a.rebuilds is None else a.rebuilds,
-                           roof_type=a.roof_type)
+                           roof_type=a.roof_type, surfaces=a.surfaces)
               if repair else Budget(steps, minutes))
     info = {"started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cases": ids,
             "llm": a.llm, "model": a.model if a.llm == "openai" else "stub",
             "base_url": a.base_url if a.llm == "openai" else None,
             "json_mode": a.json_mode, "vision": not a.no_vision, "extra_body": a.extra_body,
             "max_tokens": a.max_tokens, "budget": {"steps": budget.max_steps, "minutes": budget.max_minutes,
-                                                    **({"rebuilds": budget.max_rebuilds, "roof_type": budget.roof_type} if repair else {})},
+                                                    **({"rebuilds": budget.max_rebuilds, "roof_type": budget.roof_type,
+                                                        "surfaces": budget.surfaces} if repair else {})},
             "loop": a.loop, "gt_reference": not a.no_gt, "kit": a.kit, "footprint": a.footprint,
             "start_meshes": str(a.start_meshes) if a.start_meshes else None,
             "max_faces": None if gate.thresholds.max_faces >= NO_FACE_LIMIT else gate.thresholds.max_faces, "dsm": "measured" if a.kit == "taito" else a.dsm, "scorer": a.scorer,
@@ -216,6 +217,12 @@ def parser() -> argparse.ArgumentParser:
                    help="repair loop, an edit that turns level roof pitched or pitched roof level: evidence keeps it "
                         "only if the height error over that part at least halves (default); keep always undoes it; "
                         "free lets the scores decide")
+    p.add_argument("--surfaces", choices=["auto", "follow-dsm", "keep-type", "off"], default=RepairBudget.surfaces,
+                   help="repair loop, surfaces regime (valid surfaces in the DSM; needs the DSM grid of the Taito "
+                        "importer): follow-dsm = build every valid part and plane as the DSM has it; keep-type = a "
+                        "part on a level roof stays level when a level plane is valid too, a re-plane keeps the "
+                        "roof type; auto = follow-dsm for a measured or ground-truth DSM, keep-type for a predicted "
+                        "one; off = never raised")
     p.add_argument("--dsm-tolerance", type=float, default=0.0,
                    help="repair loop: height difference to the DSM that q_fitH leaves uncharged, metres")
     p.add_argument("--dsm-offset", choices=["fit", "none"], default="fit",

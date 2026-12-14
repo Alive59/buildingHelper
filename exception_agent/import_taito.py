@@ -52,6 +52,7 @@ FOOTPRINTS = {"regularized": "footprint_lod2_regularized.geojson", "gt": "footpr
               "extracted": "footprint_extracted.geojson"}
 MIN_CELL_M, MAX_CELLS = 0.25, 256
 GRID_MARGIN_M = 1.0     # the DSM grid file reaches this far beyond the footprint box
+GRID_BLOCK_M = 0.25     # ... and starts on a block of this size (the validity test's coarse cell)
 
 
 def _pil():
@@ -161,13 +162,17 @@ def import_taito_case(case_dir: Path, queue_dir: Path, use_gt: bool = True, step
     grid = np.where(mask & covered, h[r, c], np.nan)
 
     # The DSM as a grid, for the validity test (valid.py): the native pixels over the footprint
-    # box plus a margin, heights above the ground estimate, row 0 = south, local frame.
-    r0, r1 = int(np.floor((north - hi[1] - GRID_MARGIN_M) / px)), int(np.ceil((north - lo[1] + GRID_MARGIN_M) / px))
-    c0, c1 = int(np.floor((lo[0] - GRID_MARGIN_M - west) / px)), int(np.ceil((hi[0] + GRID_MARGIN_M - west) / px))
-    r0, r1, c0, c1 = max(r0, 0), min(r1, dsm.shape[0]), max(c0, 0), min(c1, dsm.shape[1])
-    fine = np.flipud(dsm[r0:r1, c0:c1] - float(meta["dsm_ground_m"])).astype(np.float32)
-    np.savez_compressed(files / "dsm_grid.npz", z=fine, cell=px,
-                        x0=west + c0 * px - centre[0], y0=north - r1 * px - centre[1])
+    # box plus a margin, heights above the ground estimate, row 0 = south, local frame. The crop
+    # starts on a GRID_BLOCK_M block counted from the raster's south-west corner, so the block
+    # medians of the crop are the same cells as the plane-fitting pipeline's.
+    kb = max(1, int(round(GRID_BLOCK_M / px)))
+    up, south = dsm[::-1], north - dsm.shape[0] * px
+    i0 = max(int(np.floor((lo[1] - GRID_MARGIN_M - south) / px)) // kb * kb, 0)
+    j0 = max(int(np.floor((lo[0] - GRID_MARGIN_M - west) / px)) // kb * kb, 0)
+    i1 = min(-(-int(np.ceil((hi[1] + GRID_MARGIN_M - south) / px)) // kb) * kb, dsm.shape[0] // kb * kb)
+    j1 = min(-(-int(np.ceil((hi[0] + GRID_MARGIN_M - west) / px)) // kb) * kb, dsm.shape[1] // kb * kb)
+    np.savez_compressed(files / "dsm_grid.npz", z=(up[i0:i1, j0:j1] - float(meta["dsm_ground_m"])).astype(np.float32),
+                        cell=px, x0=west + j0 * px - centre[0], y0=south + i0 * px - centre[1])
 
     height = float(meta.get("gt_height_m", meta["height_m"]))
     img = np.where(np.isnan(grid), 0.0, 40 + 215 * np.clip(np.nan_to_num(grid), 0, height) / max(height, 1e-6))

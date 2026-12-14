@@ -20,6 +20,8 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
+import numpy as np
+
 from .actions import RejectedOutput
 from .builder import BuildError, build
 from .config import Limits, RepairBudget, NO_FACE_LIMIT
@@ -32,17 +34,21 @@ from .local_fix import FixError, apply_local_fix
 from .localize import Region, localize
 from .mesh import Mesh
 from .prompt import dsm_summary
-from .region_render import region_images
+from .region_render import dsm_closeup, region_images
 from .footprint_fix import clip_to_footprint, extend_to_footprint
-from .repair_actions import ACTION_HELP, FOOTPRINT_ACTIONS, REPAIR_SCHEMA, brief, check_in_region, parse_repair_action
+from .repair_actions import (ACTION_HELP, FOOTPRINT_ACTIONS, REPAIR_SCHEMA, SURFACE_ACTIONS, brief, check_in_region,
+                             parse_repair_action)
+from .roofmap import RoofMapError
 from .surfaces import SurfaceModel, build_model, weld
+from . import valid as V
 
 GUIDANCE_PATH = Path(__file__).with_name("guidance_repair.md")
 EPS = 1e-6   # an index change below this is no change
 
 
 def repair_system_prompt(threshold: float, max_faces: int, tolerance_m: float, flat_share: float = 0.65,
-                         guidance_path: Path = GUIDANCE_PATH, roof_type: str = "evidence") -> str:
+                         guidance_path: Path = GUIDANCE_PATH, roof_type: str = "evidence",
+                         surfaces: str | None = None) -> str:
     scores = (f"- every sub-score at or above {threshold:g}, q_topo exactly 1 (a closed solid has no open edge "
               "at all)" + (f", the face count at most {max_faces}" if max_faces < NO_FACE_LIMIT else "") + "\n"
               "- q_topo, q_topoR: a closed solid with a sound roof (no open edges, no edge with more than two "
@@ -61,6 +67,15 @@ def repair_system_prompt(threshold: float, max_faces: int, tolerance_m: float, f
                  "always change; refit_plane on a level surface fits its height only" + (
                      " unless a tilted plane leaves half the error or less" if roof_type == "evidence" else "") + "\n"
                  if roof_type in ("keep", "evidence") else "")
+              + (f"- surfaces regime (after every sub-score passes): a roof surface is valid when {100 * V.SHARE:.0f} % "
+                 f"of the DSM cells at least {V.INNER_M:g} m inside its border lie within {V.TOL_M:g} m of its plane. "
+                 "q_valid is the share of DSM cells under the roof that lie that close to the mesh roof. build_part "
+                 "and replane_surface are kept when q_valid rises, the surface they build or re-plane is valid, and "
+                 "what is left of a cut surface does not fit its plane worse; the index must not drop and the solid "
+                 "must stay closed. The roof type rule above does not apply to them"
+                 + (": the DSM is followed, level or sloped.\n" if surfaces == "follow-dsm" else
+                    ", but a part on a level roof is offered level when a level plane is valid too, and a re-plane "
+                    "keeps level surfaces level and sloped ones sloped.\n") if surfaces else "")
               + "- index: close to the lowest sub-score. An edit is kept only when it gains something: the index "
               "does not drop, no sub-score that passed fails, and a sub-score rises, a defect goes away or the "
               "plan comes closer to the footprint by more than the other sub-scores lose. Otherwise the mesh "
@@ -77,9 +92,10 @@ class RepairHarness(Harness):
         self.score_name = getattr(gate, "score_name", "brice")
         self.scorer = scorer or IntrinsicScorer(gate.thresholds, fit)
         self.localizer_errors: list[str] = []
-        self.system = repair_system_prompt(gate.thresholds.intrinsic_min, gate.thresholds.max_faces,
-                                           fit.dsm_tolerance_m, fit.flat_share_pass,
-                                           roof_type=budget.roof_type)
+        self._system = lambda surfaces=None: repair_system_prompt(
+            gate.thresholds.intrinsic_min, gate.thresholds.max_faces, fit.dsm_tolerance_m, fit.flat_share_pass,
+            roof_type=budget.roof_type, surfaces=surfaces)
+        self.system = self._system()
 
     # --- one building --------------------------------------------------------
 
@@ -102,6 +118,15 @@ class RepairHarness(Harness):
         building, _ = prefit_dsm(current, building, self.fit)
         if self.budget.roof_type in ("keep", "evidence"):
             building = {**building, "roof_type": self.budget.roof_type, "roof_type_evidence": self.budget.roof_type_evidence}
+        try:
+            mode = V.mode_for(building, self.budget.surfaces)
+            if mode:
+                V.frame_of(building)
+        except V.ValidError as e:       # no scipy, a missing grid file: the regime is off, and the run says why
+            self.localizer_errors.append(f"{bid}: surfaces: {e}")
+            mode = None
+        building = {**building, "surfaces_mode": mode}
+        system = self._system(mode)
         report = self.scorer(current, building) if current else None
         pipeline_report = report
         provenance = "pipeline" if current else "none"
@@ -120,12 +145,15 @@ class RepairHarness(Harness):
             if time.monotonic() >= deadline:
                 stop = "time budget exhausted"
                 break
-            if report is not None and report.passed:
+            if report is not None and report.passed and not mode:
                 stop = "every GT-free sub-score passes"
                 break
             model = build_model(current, ground) if current else None
             regime, region, n_open = (self._next_region(model, report, building, spent, dismissed, set_aside)
                                       if model else (None, None, 0))
+            if region is None and report is not None and report.passed:
+                stop = "every GT-free sub-score passes and no surface region is left"
+                break
             if region is None and rebuilds >= self.budget.max_rebuilds:
                 stop = "no region left and the rebuild tries are used"
                 break
@@ -138,13 +166,14 @@ class RepairHarness(Harness):
             if region:
                 images += region_images(model, bdir / f"step_{step:02d}_region", faces=region.faces,
                                         vertices=region.vertices, edges=region.edges, labels=region.labels,
-                                        bbox=region.bbox)
+                                        bbox=region.bbox, polylines=region.polylines)
+                images += self._dsm_closeup(building, region, bdir / f"step_{step:02d}_region_dsm.png")
             elif model:
                 images += region_images(model, bdir / f"step_{step:02d}_mesh")
             user = self._user_prompt(building, model, report, pipeline_report, regime, region, n_open,
                                      tries.get(region.key, []) if region else [], self._history(digest),
                                      self.budget.max_steps - step + 1, [label.rstrip(":") for label, _ in images])
-            messages = [{"role": "system", "content": self.system}, {"role": "user", "content": user}]
+            messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
             log["prompt"], log["images"] = messages, images
             try:
                 raw = self.llm.complete(messages, REPAIR_SCHEMA, bid, max(deadline - time.monotonic(), 1.0), images)
@@ -189,7 +218,11 @@ class RepairHarness(Harness):
                     if region is None:
                         raise RejectedOutput("no region is open; the actions now are rebuild_full and give_up")
                     check_in_region(action, region)
-                    candidate, notes = self._apply(model, action, building, region)
+                    judged = None
+                    if kind in SURFACE_ACTIONS:
+                        candidate, notes, judged = self._apply_surface(model, action, building, region)
+                    else:
+                        candidate, notes = self._apply(model, action, building, region)
             except (RejectedOutput, BuildError, FixError) as e:
                 log["error"], log["result"] = str(e), "rejected"
                 counts["rejected"] += 1
@@ -223,7 +256,16 @@ class RepairHarness(Harness):
                     if pipeline_report else "DISCARDED")
                 log["result"] = "kept" if keep else "discarded"
             else:
-                why_not = self._type_change(current, candidate, building) or _no_gain(report, after, model, build_model(candidate, ground), regime)
+                if kind in SURFACE_ACTIONS:
+                    # The surfaces regime has its own keep rule: valid surfaces in the DSM. The roof
+                    # type is the mode's business there, not the evidence rule's.
+                    log["validity"] = _slim(judged)
+                    why_not = _structure_loss(report, after, regime) or _lost_pass(report, after) \
+                        or V.assess_model(model, building).val.why_not(judged)
+                    change += (f"; q_valid {judged['dq_common']:+.3f} ({judged['cells_gained']:+d} DSM cells within "
+                               f"{V.TOL_M:g} m of the roof)")
+                else:
+                    why_not = self._type_change(current, candidate, building) or _no_gain(report, after, model, build_model(candidate, ground), regime)
                 keep = why_not is None
                 verdict = "KEPT" if keep else f"ROLLED BACK: {why_not}, the mesh is as before"
                 log["result"] = "kept" if keep else "rolled_back"
@@ -283,7 +325,10 @@ class RepairHarness(Harness):
         """The worst open region of the first failing regime that has one: (regime, region, open
         regions in that regime). Regions the LLM dismissed, or tried max_tries_per_region times,
         are not raised again."""
-        for regime in report.regime_order():
+        order = report.regime_order()
+        if building.get("surfaces_mode") and "surfaces" not in order:
+            order.append("surfaces")        # after every failing sub-score: what the DSM has and the mesh lacks
+        for regime in order:
             found = []
             try:
                 regions = localize(regime, model, building, self.gate.thresholds, self.fit)
@@ -337,6 +382,62 @@ class RepairHarness(Harness):
                     notes.append(f"{hid}: {e}")
             notes.append(f"same action carried out on {done} of {len(also)} other holes")
         return weld(mesh), notes
+
+    @staticmethod
+    def _apply_surface(model: SurfaceModel, action: dict, building: dict, region: Region) -> tuple[Mesh, list[str], dict]:
+        """build_part / replane_surface: the roof map of the mesh is edited and the solid made
+        again from it. Returns the mesh, notes and the validity judgement of what was built."""
+        prop = (region.data or {}).get("proposal")
+        if prop is None:
+            raise FixError(f"{action['action']} works on a region of the surfaces regime; this region is none")
+        by, p = action["params"].get("by"), action["params"]
+        if by not in prop.options:
+            raise RejectedOutput(f'params.by must be {" or ".join(repr(k) for k in prop.options)} for this region')
+        plane = prop.options[by]
+        a = V.assess_model(model, building)
+        try:
+            if action["action"] == "build_part":
+                if prop.kind != "part":
+                    raise FixError("build_part needs a region with a part to build")
+                if p.get("height_m") is not None:
+                    if by != "level":
+                        raise RejectedOutput('params.height_m goes with by "level" only')
+                    h = float(p["height_m"])
+                    if not 0.0 < h < 500.0:
+                        raise RejectedOutput("params.height_m must be a height above ground in metres")
+                    plane = [0.0, 0.0, h]
+                rm, area = V.cut_part(a.roofmap, prop.polygon, plane)
+                judged = a.val.judge([("part", a.frame.mask_of(area), plane, "new")])
+                notes = [f"part of {area.area:.1f} m2 cut out of {', '.join(prop.sids)} and stood "
+                         f"{V.plane_text(plane, *prop.centre[:2])}"]
+            else:
+                if prop.kind != "replane" or action["target"] != prop.sids[0]:
+                    raise FixError("replane_surface needs the surface this region is about")
+                rm = V.copy_map(a.roofmap)
+                rm.replane(prop.sids[0], plane)
+                judged = a.val.judge([("refit", prop.sids[0], plane, None)])
+                notes = [f"{prop.sids[0]} now stands {V.plane_text(plane, *prop.centre[:2])}"]
+            mesh = rm.to_mesh()
+        except RoofMapError as e:
+            raise FixError(f"the roof could not be made again with this change ({e})") from e
+        return weld(mesh), notes, judged
+
+    @staticmethod
+    def _dsm_closeup(building: dict, region: Region, path: Path) -> list[tuple[str, str]]:
+        """For a surfaces region: the DSM around it at its native pixel size."""
+        if region.regime != "surfaces" or region.bbox is None:
+            return []
+        try:
+            f = V.frame_of(building)
+            seen = f and dsm_closeup(f.Zn, f.xn[0] - f.px / 2, f.yn[0] - f.px / 2, f.px, region.bbox, path,
+                                     [np.asarray(line)[:, :2] for line in region.polylines])
+        except Exception:
+            return []
+        if not seen:
+            return []
+        return [(f"DSM around the region ({f.px:g} m pixels, north up, 2 m margin; darkest {seen[0]:.1f} m, "
+                 f"lightest {seen[1]:.1f} m above ground" + (", the magenta outline is the part" if region.polylines else "")
+                 + "):", str(path))]
 
     @staticmethod
     def _patch_gap(model: SurfaceModel, mesh: Mesh, action: dict, building: dict, notes: list[str]):
@@ -394,6 +495,11 @@ class RepairHarness(Harness):
                                                        if pipeline_report else ""), ""]
         if region:
             low = ", ".join(f"{k} {v:.2f}" for k, v in report.failing() if REGIME_OF[k] == regime)
+            if regime == "surfaces":
+                v = report.data.get("valid") or {}
+                low = ("valid surfaces in the DSM" + (
+                    f": {v['valid']} of {v['surfaces']} roof surfaces are valid, q_valid {v['q_valid']:.2f}"
+                    if v.get("q_valid") is not None else ""))
             lines += [f"Regime this step: {regime} ({low}). {n_open} region(s) open in it; this is the worst:",
                       f"REGION: {region.title}", *region.lines, "",
                       "Parts you may name: " + (", ".join(region.targets) or "none"),
@@ -465,12 +571,9 @@ def _below(after, *others) -> list[str]:
             if any(o is not None and v < o.subscores.get(k, 0.0) - GAIN for o in others)]
 
 
-def _no_gain(before: IntrinsicReport, after: IntrinsicReport, model: SurfaceModel, model_after: SurfaceModel,
-             regime: str | None = None) -> str | None:
-    """Why a local edit is not kept, or None when it is: the index must not drop, no sub-score
-    that passed may fail, and something must be gained, a sub-score that rose or a counted
-    defect that went away. An edit that changes the mesh without any gain is undone too, so the
-    mesh does not drift on moves no score can see."""
+def _structure_loss(before: IntrinsicReport, after: IntrinsicReport, regime: str | None = None) -> str | None:
+    """Why an edit is undone for what it does to the solid, or None: a dropped index, more open
+    or over-shared edges, more faces than the limit."""
     if after.index < before.index - DROP:
         return "the index dropped"
     more = _structure(after) - _structure(before)
@@ -488,12 +591,37 @@ def _no_gain(before: IntrinsicReport, after: IntrinsicReport, model: SurfaceMode
     if over and regime != "topology":
         # Closing a hole may cost faces that a later merge wins back; no other edit may go over.
         return f"the edit takes the mesh to {after.faces} faces, over the limit of {after.max_faces}"
-    if after.index >= before.index + GAIN:
-        return None                     # a clear gain, even where a passing sub-score (the face count) now fails
+    return None
+
+
+def _lost_pass(before: IntrinsicReport, after: IntrinsicReport) -> str | None:
     lost = [k for k, v in after.subscores.items()
             if v < after.mark(k) and before.subscores.get(k, 0.0) >= before.mark(k)]
+    return f"{', '.join(lost)} fell below the pass mark" if lost else None
+
+
+def _slim(j: dict) -> dict:
+    """The validity judgement of an edit, for the step log."""
+    keys = ("area", "width", "pitch", "share25", "share05", "thin", "testable", "valid", "bounded_share")
+    return {"keep": j["keep"], "q_valid_after": j["q_valid"], "dq_common": j["dq_common"],
+            "cells_gained": j["cells_gained"], "new_valid": j["new_valid"], "worse": j["worse"],
+            "new": [{k: s.get(k) for k in keys} for s in j["new"]], "old": j["old"]}
+
+
+def _no_gain(before: IntrinsicReport, after: IntrinsicReport, model: SurfaceModel, model_after: SurfaceModel,
+             regime: str | None = None) -> str | None:
+    """Why a local edit is not kept, or None when it is: the index must not drop, no sub-score
+    that passed may fail, and something must be gained, a sub-score that rose or a counted
+    defect that went away. An edit that changes the mesh without any gain is undone too, so the
+    mesh does not drift on moves no score can see."""
+    lost = _structure_loss(before, after, regime)
     if lost:
-        return f"{', '.join(lost)} fell below the pass mark"
+        return lost
+    if after.index >= before.index + GAIN:
+        return None                     # a clear gain, even where a passing sub-score (the face count) now fails
+    lost = _lost_pass(before, after)
+    if lost:
+        return lost
     rose = any(v >= before.subscores.get(k, 0.0) + GAIN for k, v in after.subscores.items())
     if rose or defect_count(model_after) < defect_count(model) or _structure(after) < _structure(before):
         return None

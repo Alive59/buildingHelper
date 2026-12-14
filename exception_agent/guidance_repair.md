@@ -6,7 +6,7 @@ action, name its target and set its numbers, and code carries it out exactly as 
 ## How a turn works
 - The harness scores the current mesh with sub-scores in [0, 1] that use only the mesh, the
   footprint and the DSM. The lowest failing sub-score picks the regime (topology, position,
-  geometry, walls, regularity, face budget).
+  geometry, walls, regularity, face budget). When all pass, the surfaces regime follows.
 - That regime's localizer finds concrete regions (a hole, a roof surface off the DSM, a wall
   off the footprint) and you get the worst one: its measurements, the parts you may name, and
   pictures in which it is marked red.
@@ -41,6 +41,21 @@ action, name its target and set its numbers, and code carries it out exactly as 
 - Pictures: the roof image and the height map are inputs. The renders show the current mesh
   with the region in red; magenta lines are its edges; blue is a face seen from behind (the
   inside of the building through a hole, or a face wound inward).
+
+## The surfaces regime
+When every sub-score passes, the harness compares the roof with the DSM surface by surface. A
+roof surface is valid when the DSM cells under it follow its plane. Two kinds of region come up:
+- A part the mesh lacks: an area where the DSM stands off the mesh by more than half a metre and
+  is itself one plane (a terrace or a lower roof inside a larger surface, a skirt roof under a
+  gable wall, a raised block). Its outline is magenta in the mesh pictures and in the DSM
+  close-up. `build_part` cuts it out along that line and stands it on the plane the region
+  offers; the surfaces around it keep their planes and walls are made between them.
+- A surface whose DSM cells are one plane that the mesh plane misses. `replane_surface` gives
+  the surface that plane.
+You decide whether the DSM shows roof there. Look at the roof image and the DSM close-up: a
+part with straight borders and an even grey is a roof surface; a blob, a speckled patch, a
+tree crown or something that crosses the building outline is not, and is dismissed. The
+harness keeps the edit only if the surface built is valid in the DSM.
 
 ## When the region is not a defect
 Use `dismiss` with a `diagnosis` when the measurement is real but the mesh is right: a roof

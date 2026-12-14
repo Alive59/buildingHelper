@@ -14,8 +14,9 @@ from .local_fix import LOCAL_ACTIONS
 from .localize import Region
 
 FOOTPRINT_ACTIONS = ("clip_to_footprint", "extend_to_footprint")     # footprint_fix.py: act on the region's area
+SURFACE_ACTIONS = ("build_part", "replane_surface")                   # valid.py + roofmap.py: what the DSM proposes
 OTHER_ACTIONS = ("dismiss", "rebuild_full", "give_up")
-REPAIR_ACTIONS = LOCAL_ACTIONS + FOOTPRINT_ACTIONS + OTHER_ACTIONS
+REPAIR_ACTIONS = LOCAL_ACTIONS + FOOTPRINT_ACTIONS + SURFACE_ACTIONS + OTHER_ACTIONS
 
 _NUM = {"type": ["number", "null"]}
 PARAMS_SCHEMA = {
@@ -24,7 +25,8 @@ PARAMS_SCHEMA = {
     "required": ["by", "surface", "surfaces", "faces", "also", "pitch_deg", "azimuth_deg", "height_m", "z_m",
                  "footprint_edge", "tolerance_m", "bounds"],
     "properties": {
-        "by": {"enum": ["patch", "stitch", "extend", None], "description": "close_hole: how"},
+        "by": {"enum": ["patch", "stitch", "extend", "level", "plane", None],
+               "description": "close_hole: how; build_part and replane_surface: which of the planes on offer"},
         "surface": {"type": ["string", "null"], "description": "close_hole by extend: the bordering surface"},
         "surfaces": {"type": ["array", "null"], "items": {"type": "string"}, "description": "merge_surfaces"},
         "faces": {"type": ["array", "null"], "items": {"type": "integer"}, "description": "remove_faces"},
@@ -72,6 +74,14 @@ ACTION_HELP = {
                             "outline, at the height they have. Where the outline runs straight past a footprint corner "
                             "it gets a new vertex there, which goes out to the corner. For a wall that stands too far "
                             "in. It cannot add a missing wing of the building."),
+    "build_part": ("No target. The part outlined in magenta is cut out of the roof surfaces it lies on, along that "
+                   "line, and stands on its own plane; walls are made where it meets its neighbours, which keep "
+                   'their planes. `params.by`: "level" (a level surface at the height given in the region) or '
+                   '"plane" (the sloped plane of the DSM cells), whichever the region offers. With "level", '
+                   "`params.height_m` may set another height above ground."),
+    "replane_surface": ("`target`: the roof surface. It takes the plane of the DSM cells under it; its outline in "
+                        "plan stays, and walls are made where it then stands off its neighbours. `params.by`: "
+                        '"level" or "plane", whichever the region offers.'),
     "snap_wall": "`target`: a wall. `params.footprint_edge`: index k of the footprint edge whose line the wall moves to.",
     "straighten_wall": "`target`: a wall. Its plane becomes vertical through its centre.",
     "merge_surfaces": "`params.surfaces`: two or more neighbouring surfaces of one kind; they become one plane.",
@@ -90,7 +100,7 @@ ACTION_HELP = {
 }
 
 _TARGET_ACTIONS = ("close_hole", "refit_plane", "set_plane", "set_edge_height", "snap_wall", "straighten_wall",
-                   "remove_part", "flip_faces")
+                   "remove_part", "flip_faces", "replane_surface")
 _validator = jsonschema.Draft202012Validator(REPAIR_SCHEMA)
 _EMPTY_PARAMS = {k: None for k in PARAMS_SCHEMA["required"]}
 
@@ -109,7 +119,7 @@ def parse_repair_action(raw: str) -> dict:
         raise RejectedOutput(f"{kind} requires a non-empty diagnosis")
     if kind == "rebuild_full" and action["geometry"] is None:
         raise RejectedOutput("rebuild_full requires geometry")
-    if kind in LOCAL_ACTIONS + FOOTPRINT_ACTIONS:
+    if kind in LOCAL_ACTIONS + FOOTPRINT_ACTIONS + SURFACE_ACTIONS:
         action["params"] = {**_EMPTY_PARAMS, **(action["params"] or {})}
         if kind in _TARGET_ACTIONS and not action["target"]:
             raise RejectedOutput(f"{kind} requires target")

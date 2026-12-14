@@ -1,0 +1,213 @@
+"""Valid surfaces in the DSM: the per-surface test, the finder, the keep rule, and the surfaces
+regime of the repair loop (build_part, replane_surface) on a synthetic roof with a DSM grid."""
+import json
+
+import numpy as np
+import pytest
+
+from exception_agent.builder import build
+from exception_agent.config import RepairBudget
+from exception_agent.fit import FitParams
+from exception_agent.gate import make_gate, structure_defects
+from exception_agent.llm import StubLLM
+from exception_agent.mesh import Mesh
+from exception_agent.region_render import dsm_closeup
+from exception_agent.repair_actions import parse_repair_action
+from exception_agent.repair_loop import RepairHarness
+from exception_agent.roofmap import RoofMap, level
+from exception_agent.surfaces import build_model, weld
+
+shapely = pytest.importorskip("shapely")
+pytest.importorskip("scipy")
+from exception_agent import valid as V  # noqa: E402
+
+FP = [[0, 0], [20, 0], [20, 12], [0, 12]]
+PARAMS = dict(by=None, surface=None, surfaces=None, faces=None, also=None, pitch_deg=None, azimuth_deg=None,
+              height_m=None, z_m=None, footprint_edge=None, tolerance_m=None, bounds=None)
+PX, X0, Y0 = 0.05, -1.0, -1.0
+XN, YN = np.meshgrid(X0 + PX / 2 + np.arange(440) * PX, Y0 + PX / 2 + np.arange(280) * PX)
+FLAT = build({"parts": [{"name": "a", "footprint": None, "eave_height": 5.0, "roof": {
+    "type": "flat", "rise": 0.0, "ridge_axis": None, "upslope_azimuth_deg": None}}]}, FP, 0.0)
+
+
+def act(action, target=None, diagnosis=None, **p):
+    return dict(action=action, reason="r", target=target, params={**PARAMS, **p}, geometry=None, diagnosis=diagnosis)
+
+
+def roof(x, y):
+    return np.where((x > 0) & (x < 20) & (y > 0) & (y < 12), 5.0, 0.0)
+
+
+def terrace_and_skirt(x, y):
+    """A level roof at 5 m with a terrace at 3.6 m on the south wall and a 20 deg skirt at the east end."""
+    z = np.where((x > 3) & (x < 9) & (y > 0) & (y < 3), 3.6, roof(x, y))
+    return np.where((x > 17) & (x < 20) & (y > 2) & (y < 10), 5.0 - (x - 17) * np.tan(np.radians(20)), z)
+
+
+def gentle(x, y):
+    """A level roof at 5 m with a part 2.5 m wide at the east end, 0.8 m lower and 6 deg steep."""
+    return np.where((x > 17.5) & (x < 20) & (y > 2) & (y < 10), 4.2 - (x - 18.75) * np.tan(np.radians(6)), roof(x, y))
+
+
+def grid(truth, noise=0.03):
+    return truth(XN, YN) + np.random.default_rng(0).normal(0, noise, XN.shape)
+
+
+def frame(truth):
+    return V.Frame(grid(truth), PX, X0, Y0, shapely.Polygon(FP))
+
+
+def roofmap(mesh=FLAT):
+    return RoofMap.from_model(build_model(mesh, 0.0))
+
+
+def stepped(east=6.0):
+    """The level roof with its east half (x > 10) at another height."""
+    rm = roofmap()
+    rm.cut(shapely.box(10, 0, 20, 12), level(east))
+    return weld(rm.to_mesh())
+
+
+# --- the test itself -------------------------------------------------------------------------
+
+def test_a_roof_that_follows_the_dsm_is_valid_and_nothing_is_proposed():
+    a = V.assess(roofmap(), frame(roof))
+    s = a.val.summary()
+    assert s["surfaces"] == 1 and s["valid"] == 1 and s["q_valid"] > 0.99
+    assert a.proposals == []
+
+
+def test_the_finder_proposes_the_terrace_and_the_skirt_on_their_dsm_planes():
+    a = V.assess(roofmap(), frame(terrace_and_skirt), "follow-dsm")
+    assert [p.kind for p in a.proposals] == ["part", "part"]
+    terrace, skirt = a.proposals
+    assert list(terrace.options) == ["level"] and terrace.options["level"][2] == pytest.approx(3.6, abs=0.02)
+    assert terrace.stats["area"] == pytest.approx(18.0, abs=0.5) and terrace.sign == "below"
+    assert list(skirt.options) == ["plane"] and V.pitch_of(skirt.options["plane"]) == pytest.approx(20.0, abs=1.0)
+    assert V.azimuth_of(skirt.options["plane"]) == pytest.approx(270.0, abs=3.0)      # it rises toward the west
+    assert all(j["keep"] and j["dq_common"] > 0 for p in a.proposals for j in p.judged.values())
+
+
+def test_a_surface_over_two_dsm_levels_is_not_one_plane_and_the_average_plane_is_refused():
+    two = lambda x, y: np.where((x > 10) & (x < 20) & (y > 0) & (y < 12), 5.6, roof(x, y))
+    val = V.Val.of(frame(two), roofmap())
+    row = val.table()[0]
+    assert row["state"] == "not one DSM plane" and row["valid"] is False
+    j = val.judge([("refit", row["sid"], [0.0, 0.0, 5.3], None)])
+    assert not j["keep"] and "not a valid surface on the new plane" in val.why_not(j)
+
+
+def test_a_surface_whose_dsm_is_one_plane_off_the_mesh_plane_is_offered_that_plane():
+    east = lambda x, y: np.where((x > 10) & (x < 20) & (y > 0) & (y < 12), 6.4, roof(x, y))
+    a = V.assess(roofmap(stepped(6.0)), frame(east))
+    states = sorted(r["state"] for r in a.val.table())
+    assert states == ["one DSM plane, mesh plane off it", "valid"]
+    (p,) = a.proposals
+    assert p.kind == "replane" and list(p.options) == ["level"] and p.options["level"][2] == pytest.approx(6.4, abs=0.02)
+
+
+def test_a_part_that_is_its_whole_surface_is_offered_as_a_replane_only():
+    east = lambda x, y: np.where((x > 10) & (x < 20) & (y > 0) & (y < 12), 6.9, roof(x, y))
+    a = V.assess(roofmap(stepped(6.0)), frame(east))
+    assert [p.kind for p in a.proposals] == ["replane"]
+    assert a.skipped.get("part that is most of its surface: offered as a re-plane") == 1
+
+
+def test_keep_type_builds_a_gentle_slope_level_and_follow_dsm_builds_it_as_the_dsm_has_it():
+    f = frame(gentle)
+    (kept,) = V.assess(roofmap(), f, "keep-type").proposals
+    (followed,) = V.assess(roofmap(), f, "follow-dsm").proposals
+    assert list(kept.options) == ["level"] and kept.options["level"][2] == pytest.approx(4.2, abs=0.05)
+    assert "the roof type is kept" in kept.notes[0]
+    assert list(followed.options) == ["plane"] and V.pitch_of(followed.options["plane"]) == pytest.approx(6.0, abs=1.0)
+
+
+def test_the_mode_follows_the_dsm_only_when_it_is_measured_or_ground_truth():
+    b = {"dsm_grid": "files/b/dsm_grid.npz"}
+    assert V.mode_for({**b, "dsm_source": "measured"}) == "follow-dsm" and V.mode_for({**b, "dsm_source": "gt"}) == "follow-dsm"
+    assert V.mode_for({**b, "dsm_source": "predicted"}) == "keep-type" and V.mode_for(b) == "keep-type"
+    assert V.mode_for({**b, "dsm_source": "measured"}, "keep-type") == "keep-type"
+    assert V.mode_for({**b, "dsm_source": "measured"}, "off") is None and V.mode_for({"dsm_source": "measured"}) is None
+
+
+def test_the_dsm_closeup_is_a_picture_of_the_heights_around_the_box(tmp_path):
+    seen = dsm_closeup(grid(terrace_and_skirt), X0, Y0, PX, (3, 0, 9, 3), tmp_path / "d.png", [[(3, 0), (9, 0), (9, 3)]])
+    assert (tmp_path / "d.png").read_bytes()[:4] == b"\x89PNG" and seen[0] < 3.6 < 5.0 < seen[1]
+    assert dsm_closeup(grid(roof), X0, Y0, PX, (100, 100, 101, 101), tmp_path / "e.png") is None
+
+
+def test_the_surface_actions_parse_and_need_what_they_act_on():
+    assert parse_repair_action(json.dumps(act("build_part", by="level")))["params"]["by"] == "level"
+    with pytest.raises(Exception, match="requires target"):
+        parse_repair_action(json.dumps(act("replane_surface", by="plane")))
+
+
+# --- the surfaces regime of the loop ---------------------------------------------------------
+
+def run(tmp_path, truth, script, mesh=FLAT, source="measured", **budget):
+    queue, out = tmp_path / "queue", tmp_path / "out"
+    (queue / "files" / "b").mkdir(parents=True)
+    np.savez_compressed(queue / "files" / "b" / "dsm_grid.npz", z=grid(truth).astype(np.float32), cell=PX, x0=X0, y0=Y0)
+    sx, sy = np.meshgrid(np.arange(0.4, 20, 0.8), np.arange(0.4, 12, 0.8))
+    samples = [[float(x), float(y), float(truth(x, y))] for x, y in zip(sx.ravel(), sy.ravel())]
+    mesh.write_obj(queue / "files" / "b.obj")
+    (queue / "b.json").write_text(json.dumps({
+        "id": "b", "footprint": FP, "ground_z": 0.0, "dsm_samples": samples, "_stub_reference": samples,
+        "dsm_source": source, "dsm_grid": "files/b/dsm_grid.npz", "attempts": [{"route": "PF", "mesh_path": "files/b.obj"}]}))
+    RepairHarness(StubLLM({"b": script}), make_gate("stub", max_faces=0), out, RepairBudget(**budget),
+                  fit=FitParams(dsm_offset="none")).run_queue(queue)
+    steps = out / "b" / "steps.jsonl"
+    return (json.loads((out / "b" / "outcome.json").read_text()),
+            [json.loads(line) for line in steps.read_text().splitlines()] if steps.is_file() else [],
+            Mesh.read_obj(out / "b" / "final.obj"))
+
+
+def test_the_loop_builds_the_parts_the_llm_asks_for_and_stops_when_no_region_is_left(tmp_path):
+    outcome, steps, final = run(tmp_path, terrace_and_skirt, [act("build_part", by="level"), act("build_part", by="plane")])
+    assert outcome["stopped_by"] == "every GT-free sub-score passes and no surface region is left"
+    assert [s["regime"] for s in steps] == ["surfaces", "surfaces"] and [s["result"] for s in steps] == ["kept", "kept"]
+    assert [s["region"]["kind"] for s in steps] == ["missing_part", "missing_part"]
+    assert final.top_z_at(5, 1.5) == pytest.approx(3.6, abs=0.02)             # the terrace
+    assert final.top_z_at(19, 6) == pytest.approx(5.0 - 2 * np.tan(np.radians(20)), abs=0.05)   # on the skirt
+    assert final.top_z_at(10, 6) == pytest.approx(5.0, abs=1e-3)               # the rest keeps its plane
+    assert not sum(structure_defects(final).values())
+    start, end = outcome["intrinsic_start"]["data"]["valid"], outcome["intrinsic_end"]["data"]["valid"]
+    assert end["q_valid"] > start["q_valid"] + 0.08 and end["surfaces"] == 3 and end["valid"] == 3
+    assert steps[0]["validity"]["keep"] and steps[0]["validity"]["new"][0]["valid"]
+    prompt = steps[0]["prompt"][1]["content"]
+    assert "Regime this step: surfaces" in prompt and 'by "level": level at 3.60 m' in prompt
+    assert any("DSM around the region" in label for label, _ in steps[0]["images"])
+    assert "the DSM is followed, level or sloped" in steps[0]["prompt"][0]["content"]
+
+
+def test_a_dismissed_part_is_not_built_and_not_shown_again(tmp_path):
+    outcome, steps, final = run(tmp_path, terrace_and_skirt, [act("dismiss", diagnosis="equipment"),
+                                                              act("dismiss", diagnosis="a tree")])
+    assert [s["result"] for s in steps] == ["dismissed", "dismissed"] and len(outcome["dismissed"]) == 2
+    assert final.top_z_at(5, 1.5) == pytest.approx(5.0) and len(final.faces) == len(FLAT.faces)
+
+
+def test_an_option_the_region_does_not_offer_is_rejected_and_another_height_is_judged_by_the_dsm(tmp_path):
+    outcome, steps, final = run(tmp_path, terrace_and_skirt, [
+        act("build_part", by="plane"), act("build_part", by="level", height_m=4.4), act("build_part", by="level")])
+    assert steps[0]["result"] == "rejected" and "params.by must be 'level'" in steps[0]["error"]
+    assert steps[1]["result"] == "rolled_back" and not steps[1]["validity"]["keep"]      # 4.4 m is not where the DSM is
+    assert steps[2]["result"] == "kept" and final.top_z_at(5, 1.5) == pytest.approx(3.6, abs=0.02)
+
+
+def test_replane_surface_moves_a_surface_onto_its_dsm_plane(tmp_path):
+    east = lambda x, y: np.where((x > 10) & (x < 20) & (y > 0) & (y < 12), 6.4, roof(x, y))
+    mesh = stepped(6.0)
+    target = next(s.id for s in build_model(mesh, 0.0).roofs() if s.centroid[0] > 10)
+    outcome, steps, final = run(tmp_path, east, [act("replane_surface", target=target, by="level")], mesh=mesh)
+    assert steps[0]["region"]["kind"] == "plane_off_dsm" and steps[0]["result"] == "kept"
+    assert final.top_z_at(15, 6) == pytest.approx(6.4, abs=0.02) and final.top_z_at(5, 6) == pytest.approx(5.0, abs=1e-3)
+    assert not sum(structure_defects(final).values())
+
+
+def test_a_predicted_dsm_keeps_the_roof_type_and_off_never_raises_the_regime(tmp_path):
+    outcome, steps, final = run(tmp_path / "p", gentle, [act("build_part", by="level")], source="predicted")
+    assert steps[0]["result"] == "kept" and "by \"level\"" in steps[0]["prompt"][1]["content"]
+    assert final.top_z_at(19, 6) == pytest.approx(4.2, abs=0.05) and final.top_z_at(18, 6) == pytest.approx(4.2, abs=0.05)
+    outcome, steps, final = run(tmp_path / "o", terrace_and_skirt, [act("build_part", by="level")], surfaces="off")
+    assert steps == [] and outcome["stopped_by"] == "every GT-free sub-score passes"

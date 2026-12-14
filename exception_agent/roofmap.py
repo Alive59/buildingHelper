@@ -76,6 +76,7 @@ def _snap(geom):
 class RoofMap:
     cells: list[Cell] = field(default_factory=list)
     ground_z: float = 0.0
+    last_cut: list[Cell] = field(default_factory=list, repr=False, compare=False)
 
     # --- from a mesh -------------------------------------------------------------------------
 
@@ -133,10 +134,11 @@ class RoofMap:
             c.plane = tuple(float(v) for v in plane)
         return [c.id for c in hit]
 
-    def cut(self, part, plane, new_id: str = "new") -> Cell:
+    def cut(self, part, plane, new_id: str = "new", scrap_w: float = SLIVER_W) -> Cell:
         """Cut the plan area `part` out of the cells it lies on and stand it on `plane` as one
-        new cell. Only area the roof already covers is taken. Scraps the cut leaves go with
-        the new cell."""
+        new cell. Only area the roof already covers is taken. Scraps and needles the cut leaves
+        (smaller than SLIVER_M2 or narrower than `scrap_w`) go with the new cell. `last_cut` holds
+        every new cell (the part can come out in more than one piece)."""
         shapely = _shapely()
         part = _snap(shapely.intersection(_snap(part), self.plan()))
         pieces = _polygons(part)
@@ -148,8 +150,17 @@ class RoofMap:
             if not c.polygon.intersects(part):
                 kept.append(c)
                 continue
-            rest = _polygons(_snap(shapely.difference(c.polygon, part)))
-            scraps = [r for r in rest if r.area < SLIVER_M2 or 2 * r.area / max(r.length, 1e-9) < SLIVER_W]
+            left = _snap(shapely.difference(c.polygon, part))
+            # a needle the cut leaves between the part and a border (narrower than scrap_w) would pinch
+            # the solid where it runs out: it goes with the part, like a scrap
+            wide = shapely.buffer(shapely.buffer(left, -scrap_w / 2, join_style="mitre"), scrap_w / 2, join_style="mitre")
+            needles = [n for n in _polygons(_snap(shapely.difference(left, wide)))
+                       if n.area > 1e-4 and shapely.dwithin(n, part, 2 * GRID_M)]
+            if needles:
+                part = _snap(shapely.union_all([part, *needles]))
+                left = _snap(shapely.difference(c.polygon, part))
+            rest = _polygons(left)
+            scraps = [r for r in rest if r.area < SLIVER_M2 or 2 * r.area / max(r.length, 1e-9) < scrap_w]
             rest = [r for r in rest if not any(r is s for s in scraps)]
             if scraps:
                 part = _snap(shapely.union_all([part, *scraps]))
@@ -165,6 +176,7 @@ class RoofMap:
         for k, piece in enumerate(_polygons(part)):
             news.append(Cell(new_id if k == 0 else f"{new_id}.{k + 1}", piece, tuple(float(v) for v in plane), None))
         self.cells.extend(news)
+        self.last_cut = news
         return news[0]
 
     # --- the solid ---------------------------------------------------------------------------

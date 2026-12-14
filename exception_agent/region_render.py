@@ -357,14 +357,15 @@ def _region_visibility(model: SurfaceModel, view: str, size: int, faces, edges, 
 def render_region(model: SurfaceModel, path: Path, *, faces: list[int] = (), vertices: list[int] = (),
                   edges: list[tuple[int, int]] = (), labels: dict[str, tuple[float, float, float]] | None = None,
                   view: str = "top", size: int = 448, zoom_box: tuple[float, float, float, float] | None = None,
-                  outline: bool = True) -> None:
+                  outline: bool = True, polylines=()) -> None:
     """Write an RGB PNG of the model's mesh with one region marked (see the module text).
 
     `faces` index `model.F`; `vertices` and `edges` are welded vertex ids of the model;
     `labels` maps a text to the 3D point it names. `zoom_box` = (xmin, ymin, xmax, ymax) in
     model x, y crops the top view to that box plus a 25 % margin; oblique views ignore it.
     `outline` draws the edges between two surfaces and the open edges as thin dark lines.
-    Ids that the model does not have are ignored."""
+    `polylines` are lists of 3D points that are no vertices of the mesh (the outline of a part
+    to cut out), drawn as magenta lines. Ids that the model does not have are ignored."""
     V, F, cam, px, py, depth, fid, zbuf, hbuf, usable = _scene(model, view, size, zoom_box)
     size, n_v, n_f = cam.size, len(V), len(F)
     img = np.empty((size, size, 3))
@@ -420,6 +421,9 @@ def render_region(model: SurfaceModel, path: Path, *, faces: list[int] = (), ver
             continue
         if 0 <= u < n_v and 0 <= v < n_v:
             lines.append(segment(u, v))
+    for line in polylines or ():
+        qx, qy, qd = cam.project(np.asarray(line, dtype=float).reshape(-1, 3))
+        lines += [(qx[i], qy[i], qd[i], qx[i + 1], qy[i + 1], qd[i + 1]) for i in range(len(qx) - 1)]
     _draw_lines(img, lines, _MAGENTA, 3)
 
     for v in vertices or ():
@@ -435,17 +439,21 @@ def render_region(model: SurfaceModel, path: Path, *, faces: list[int] = (), ver
 
 
 def region_images(model: SurfaceModel, out_prefix: Path, *, faces=(), vertices=(), edges=(), labels=None,
-                  bbox: tuple[float, float, float, float] | None = None, size: int = 448) -> list[tuple[str, str]]:
+                  bbox: tuple[float, float, float, float] | None = None, size: int = 448,
+                  polylines=()) -> list[tuple[str, str]]:
     """Write `<prefix>_top.png`, `<prefix>_zoom.png` and `<prefix>_oblique.png` for one region
     and return [(caption, path), ...] in that order. The zoom is written only when `bbox` =
     (xmin, ymin, xmax, ymax) is given and is smaller than 60 % of the building extent."""
     prefix = str(out_prefix)
     faces, vertices, edges = list(faces or ()), list(vertices or ()), list(edges or ())
-    marks = dict(faces=faces, vertices=vertices, edges=edges, labels=labels, size=size)
+    polylines = list(polylines or ())
+    marks = dict(faces=faces, vertices=vertices, edges=edges, labels=labels, size=size, polylines=polylines)
     legend = "the region is marked in red (red and blue stripes where it is seen from behind)" if faces \
         else "the region is marked"
     if edges:
         legend += ", magenta lines are its edges"
+    if polylines:
+        legend += ", the magenta outline is the part the DSM shows"
     if vertices:
         legend += ", magenta squares are its vertices"
     out = []
@@ -482,3 +490,37 @@ def _zoom_is_useful(model: SurfaceModel, bbox, share: float = 0.6) -> bool:
         return False
     extent = float((V[ok, :2].max(axis=0) - V[ok, :2].min(axis=0)).max())
     return max(abs(x1 - x0), abs(y1 - y0)) < share * extent
+
+
+def dsm_closeup(z: np.ndarray, x0: float, y0: float, cell: float, bbox, path: Path, polylines=(),
+                size: int = 448, margin_m: float = 2.0) -> tuple[float, float] | None:
+    """Write a grey picture of DSM heights around `bbox` = (xmin, ymin, xmax, ymax), north up,
+    lighter = higher, stretched over the heights in and within 1 m of the box; `polylines` (lists of x, y) in
+    magenta. `z` has row 0 = south, `x0`, `y0` its south-west corner. Returns the darkest and
+    the lightest height, or None when the window holds no DSM."""
+    xa, ya, xb, yb = (float(c) for c in bbox)
+    half = max(xb - xa, yb - ya) / 2 + margin_m
+    cx, cy = (xa + xb) / 2, (ya + yb) / 2
+    px = (np.arange(size) + 0.5) / size * 2 * half          # metres from the window's west / north edge
+    cols = np.floor((cx - half + px - x0) / cell).astype(int)
+    rows = np.floor((cy + half - px - y0) / cell).astype(int)
+    ok = ((rows >= 0) & (rows < z.shape[0]))[:, None] & ((cols >= 0) & (cols < z.shape[1]))[None, :]
+    h = np.where(ok, z[np.clip(rows, 0, z.shape[0] - 1)][:, np.clip(cols, 0, z.shape[1] - 1)], np.nan)
+    if not np.isfinite(h).any():
+        return None
+    # the grey scale spans the heights in and just around the box, not the ground beside the building
+    near = ((np.abs(cx - half + px - cx) <= (xb - xa) / 2 + 1.0)[None, :]
+            & (np.abs(cy + half - px - cy) <= (yb - ya) / 2 + 1.0)[:, None] & np.isfinite(h))
+    lo, hi = (float(v) for v in np.nanpercentile(h[near] if near.any() else h, [2, 98]))
+    lo, hi = lo - 0.3, hi + 0.3
+    grey = 40 + 200 * np.clip((np.nan_to_num(h, nan=lo) - lo) / max(hi - lo, 0.05), 0, 1)
+    img = np.repeat(grey[:, :, None], 3, axis=2)
+    img[~np.isfinite(h)] = _WHITE
+    lines = []
+    for line in polylines or ():
+        q = np.asarray(line, dtype=float).reshape(-1, 2)
+        u, v = (q[:, 0] - (cx - half)) / (2 * half) * size, ((cy + half) - q[:, 1]) / (2 * half) * size
+        lines += [(u[i], v[i], 0.0, u[i + 1], v[i + 1], 0.0) for i in range(len(q) - 1)]
+    _draw_lines(img, lines, _MAGENTA, 2)
+    write_rgb_png(img, Path(path))
+    return lo, hi

@@ -46,6 +46,8 @@ class Region:
     bbox: tuple | None = None                        # (xmin, ymin, xmax, ymax)
     similar: list[str] = field(default_factory=list)  # same kind elsewhere: allowed in params.also
     shape: object = None                             # position regions: the area as a polygon (not logged)
+    polylines: list = field(default_factory=list)    # 3D lines for the pictures that are no mesh edges (not logged)
+    data: dict = field(default_factory=dict)         # what the region's actions need (not logged)
 
     def to_dict(self) -> dict:
         return {"key": self.key, "regime": self.regime, "kind": self.kind, "severity": round(self.severity, 4),
@@ -487,8 +489,78 @@ def localize_faces(model: SurfaceModel, building: dict, th: GateThresholds, fit:
     return sorted(out, key=lambda r: -r.severity)
 
 
+# --- surfaces: what the DSM has and the mesh lacks (valid.py) ---------------------------------
+
+def localize_surfaces(model: SurfaceModel, building: dict, th: GateThresholds, fit: FitParams) -> list[Region]:
+    """One region per change the DSM supports and the validity keep rule would keep: a part the
+    mesh lacks (a terrace step, a skirt roof), or a surface whose DSM cells are one plane that
+    the mesh plane misses. Nothing is built here; the LLM builds it or dismisses it."""
+    from . import valid as V
+    a = V.assess_model(model, building)
+    if a is None:
+        return []
+    g, out = model.ground_z, []
+    share = lambda s, tag="": V._share_pair([s.get("share25" + tag), s.get("share05" + tag)])
+    need = f"a valid surface needs {100 * V.SHARE:.0f} %"
+    for p in a.proposals:
+        cx, cy, cz = p.centre
+        sids = [s for s in p.sids if s in model.surfaces]
+        first = next(iter(p.options))
+        if p.kind == "part":
+            x0, y0, x1, y1 = p.polygon.bounds
+            ring = np.asarray(p.polygon.exterior.coords)
+            pl = p.options[first]
+            line = np.c_[ring, pl[0] * ring[:, 0] + pl[1] * ring[:, 1] + pl[2] + g]
+            st = p.stats
+            what = "level" if first == "level" else f"sloped ({V.pitch_of(pl):.0f} deg)"
+            lines = [f"Where: centre ({cx:.1f}, {cy:.1f}), x {x0:.1f} to {x1:.1f}, y {y0:.1f} to {y1:.1f}; "
+                     f"{st['area']:.1f} m2, {st['width']:.2f} m wide" + (" (the part of a larger place where the DSM "
+                     "is one plane)" if p.core else "") + ". Its outline is magenta in the pictures.",
+                     f"The DSM there is {p.step_m:.2f} m {p.sign} the mesh (median) and does not follow the mesh "
+                     "surfaces it lies under:", *_describe(model, sids)]
+            for name, plane in p.options.items():
+                s = p.judged[name]["new"][0]
+                lines.append(f'Offered, by "{name}": {V.plane_text(plane, cx, cy)}. {share(s)} of the DSM cells at '
+                             f"least {V.INNER_M:g} m inside the part lie within {V.TOL_M:g} m of that plane ({need})."
+                             + (f" Along {100 * s['bounded_share']:.0f} % of its border the DSM steps off that plane "
+                                f"by more than {V.STEP_M:g} m or the roof ends." if "bounded_share" in s else ""))
+            lines += p.notes
+            lines.append("If the pictures show a roof surface there (a terrace, a lower roof, a skirt roof under a "
+                         "gable wall), build it. If they show roof equipment, a tree or a neighbour's roof over this "
+                         "building, dismiss it.")
+            out.append(Region(
+                key=_key("part", (cx, cy, 0.0)), regime="surfaces", kind="missing_part", severity=p.severity,
+                title=f"The DSM shows a {what} part of {st['area']:.1f} m2, {p.step_m:.2f} m {p.sign} the mesh, on "
+                      + ", ".join(sids or p.sids),
+                lines=lines, targets=sids, actions=["build_part"], labels=_surface_labels(model, sids),
+                bbox=(x0, y0, x1, y1), polylines=[line], data={"proposal": p}))
+        else:
+            sid = p.sids[0]
+            if sid not in model.surfaces:
+                continue
+            s, st, pl = model.surfaces[sid], p.stats, p.options[first]
+            lines = [model.describe_surface(sid),
+                     f"{share(st)} of the DSM cells at least {V.INNER_M:g} m inside it lie within {V.TOL_M:g} m of "
+                     f"the mesh plane ({need}).",
+                     f"The DSM cells under it are one plane: {V.plane_text(pl, cx, cy)}; {share(st, '_own')} of them "
+                     f"lie within {V.TOL_M:g} m of it. That plane is {st.get('own_minus_mesh') or 0.0:+.2f} m from "
+                     "the mesh plane (median, DSM plane minus mesh plane).",
+                     f'Offered, by "{first}": the surface takes that plane.',
+                     "If the pictures show equipment or clutter covering the surface, so that the DSM plane is not "
+                     "the roof, dismiss it."]
+            out.append(Region(
+                key=_key("replane", s.centroid), regime="surfaces", kind="plane_off_dsm", severity=p.severity,
+                title=f"{sid}: the DSM under it is one plane ({V.plane_text(pl, cx, cy)}) and the mesh plane "
+                      f"({s.pitch_deg:.0f} deg) misses it",
+                lines=lines, targets=[sid], actions=["replane_surface"], faces=list(s.faces),
+                labels=_surface_labels(model, [sid]), bbox=_bbox(model.V[model.F[s.faces]].reshape(-1, 3)),
+                data={"proposal": p}))
+    return sorted(out, key=lambda r: -r.severity)
+
+
 LOCALIZERS = {"topology": localize_topology, "position": localize_position, "geometry": localize_geometry,
-              "walls": localize_walls, "regularity": localize_regularity, "face budget": localize_faces}
+              "walls": localize_walls, "regularity": localize_regularity, "face budget": localize_faces,
+              "surfaces": localize_surfaces}
 
 
 def localize(regime: str, model: SurfaceModel, building: dict, th: GateThresholds = GateThresholds(),

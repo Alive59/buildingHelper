@@ -162,7 +162,26 @@ for a queue). Per building:
    if it beats both the pipeline mesh and the current mesh (at most `max_rebuilds`, 2; `--rebuilds 0`
    stops with the current mesh instead), and only if no sub-score is below the pipeline mesh's or the
    current mesh's.
-8. The final mesh goes once to the gate (faces, watertight, manifold, BMQI vs GT). The LLM never sees
+8. Surfaces regime (`--surfaces`, needs the DSM grid the Taito importer writes): when every sub-score
+   passes, the loop compares the roof with the DSM surface by surface (`valid.py`). A roof surface is
+   valid when 80 % of the DSM cells at least 0.3 m inside its border lie within 0.15 m of its plane, at
+   0.25 m and at the DSM's own pixel size. Two kinds of region are raised, worst first: a part the mesh
+   lacks (mesh and DSM differ by more than 0.5 m over a connected area, across surface borders, and the
+   DSM there is one plane: a terrace step, a skirt roof under a gable wall) and a surface whose DSM cells
+   are one plane that the mesh plane misses. The LLM answers `build_part` (the part is cut out along the
+   DSM's line and stands level or on the DSM plane), `replane_surface`, or `dismiss` (equipment, a tree).
+   Both edits work on a 2.5D roof map of the mesh (`roofmap.py`): the solid is made again from plan
+   cells and planes, so neighbours keep their planes and walls appear where heights differ. Keep rule:
+   q_valid (share of DSM cells within 0.15 m of the mesh roof) rises on the cells tested before and
+   after, the surface built or re-planed is valid, what is left of a cut surface does not fit its plane
+   worse, the index does not drop and the solid stays closed. q_valid alone never decides: it also
+   rises for a plane that only averages two real surfaces. Only regions whose edit this rule would keep
+   are raised. `--surfaces follow-dsm` builds every valid part and plane as the DSM has it;
+   `keep-type` builds a part on a level roof level when a level plane is valid too, asks 1.25 m of
+   width for a sloped part, and keeps level surfaces level and sloped ones sloped in a re-plane;
+   `auto` (default) is `follow-dsm` for a measured or ground-truth DSM and `keep-type` for a predicted
+   one; `off` never raises the regime. The loop then stops when no such region is left.
+9. The final mesh goes once to the gate (faces, watertight, manifold, BMQI vs GT). The LLM never sees
    the gate or any GT-based number; the result is in `outcome.json` under `final_gate`.
 
 ```bash
@@ -175,7 +194,9 @@ table gives the vertical offset of each mesh to the DSM, the RMSE before and aft
 `q_fitH` without and with the pre-fit at tolerance 0, 0.5 and 1.0 m. A third table gives the height
 error statistics of the pipeline mesh, the GT mesh and a flat box at the median DSM height, with each
 one's share of the flat box's error. Use it to check the pass mark and
-the DSM tolerance on a new case set.
+the DSM tolerance on a new case set. For cases with a DSM grid a fourth table gives the valid surfaces
+of the pipeline mesh and the GT mesh (q_valid, surfaces valid / plane off / not one plane) and how many
+parts and re-planes the surfaces regime would offer in each mode.
 
 `analyze` shows for a repair run, per case: provenance (`pipeline`, `agent_local`, `agent_rebuild`),
 edits kept / rolled back / dismissed, the index at start and end, the sub-scores still failing and the
@@ -210,6 +231,8 @@ final gate; per step: regime, region, action, result and the sub-scores that mov
 | `footprint_fix.py` | the two position actions: clip to footprint, extend to footprint |
 | `region_render.py` | pictures of the mesh with the region marked |
 | `calibrate.py` | GT-free sub-scores of pipeline and GT meshes, no LLM |
+| `valid.py` | valid surfaces in the DSM: per-surface test, q_valid, finder, keep rule, proposals |
+| `roofmap.py` | 2.5D roof map of a mesh: cut a part, re-plane a surface, rebuild the closed solid |
 
 ## Input and output
 
