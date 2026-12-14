@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .analyze import md_table
 from .bmqi_score import ref_path
-from .config import GateThresholds
+from .config import GateThresholds, NO_FACE_LIMIT
 from dataclasses import replace
 
 import numpy as np
@@ -124,11 +124,16 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--dsm-tolerance", type=float, default=FitParams().dsm_tolerance_m)
     p.add_argument("--dsm-offset", choices=["fit", "none"], default=FitParams().dsm_offset,
                    help="fit: remove one vertical offset per mesh before q_fitH (default)")
+    p.add_argument("--max-faces", type=int, help="face limit of the gate and of q_faces (default 256); 0 = no limit")
     p.add_argument("--no-gate", action="store_true", help="skip BMQI against the GT")
     p.add_argument("--json", type=Path, help="also write the rows as JSON")
     a = p.parse_args(argv)
-    scorer = IntrinsicScorer(GateThresholds(), FitParams(dsm_tolerance_m=a.dsm_tolerance, dsm_offset=a.dsm_offset))
-    rows = rows_for(a.queue, scorer, None if a.no_gate else make_gate("bmqi"))
+    gate = make_gate("bmqi", max_faces=a.max_faces) if not a.no_gate else None
+    th = gate.thresholds if gate else GateThresholds()
+    if gate is None and a.max_faces is not None:
+        th = replace(th, max_faces=a.max_faces if a.max_faces > 0 else NO_FACE_LIMIT)
+    scorer = IntrinsicScorer(th, FitParams(dsm_tolerance_m=a.dsm_tolerance, dsm_offset=a.dsm_offset))
+    rows = rows_for(a.queue, scorer, gate)
     print(f"sub-score mode: {scorer.mode}; DSM tolerance {a.dsm_tolerance:g} m; DSM offset {a.dsm_offset}; pass mark {GateThresholds().intrinsic_min:g}\n")
     print(md_table(rows, COLS, 40))
     print("\nVertical offset pre-fit: offset_m = median(mesh top - DSM); RMSE before and after removing it; "

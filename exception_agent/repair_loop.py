@@ -22,7 +22,7 @@ from pathlib import Path
 
 from .actions import RejectedOutput
 from .builder import BuildError, build
-from .config import Limits, RepairBudget
+from .config import Limits, RepairBudget, NO_FACE_LIMIT
 from .fit import FitParams, prefit_dsm, roof_type_change, roof_type_evidence
 from .gate import Gate
 from .harness import Harness
@@ -44,7 +44,7 @@ EPS = 1e-6   # an index change below this is no change
 def repair_system_prompt(threshold: float, max_faces: int, tolerance_m: float, flat_share: float = 0.65,
                          guidance_path: Path = GUIDANCE_PATH, roof_type: str = "evidence") -> str:
     scores = (f"- every sub-score at or above {threshold:g}, q_topo exactly 1 (a closed solid has no open edge "
-              f"at all), the face count at most {max_faces}\n"
+              "at all)" + (f", the face count at most {max_faces}" if max_faces < NO_FACE_LIMIT else "") + "\n"
               "- q_topo, q_topoR: a closed solid with a sound roof (no open edges, no edge with more than two "
               "faces, no face wound inward, no roof faces crossing). An edit on a region that is not a "
               "topology region is undone when it leaves more such edges than before\n"
@@ -373,6 +373,8 @@ class RepairHarness(Harness):
             f"Footprint (edge k runs from vertex k to vertex k+1): {json.dumps(fp)}",
             f"Footprint bounding box: x {min(p[0] for p in fp):.1f} to {max(p[0] for p in fp):.1f}, "
             f"y {min(p[1] for p in fp):.1f} to {max(p[1] for p in fp):.1f} (metres, +x east, +y north)",
+            *([f"Courtyards inside the footprint (open to the sky, no roof belongs there): "
+               f"{json.dumps(building['footprint_holes'])}"] if building.get("footprint_holes") else []),
             f"{building.get('dsm_label', 'DSM')}: {dsm_summary(building)}",
             *([f"The DSM heights here are already shifted by {building['dsm_offset_m']:+.2f} m: one constant "
                "vertical offset between the DSM and the starting mesh (terrain), removed once for this building."]

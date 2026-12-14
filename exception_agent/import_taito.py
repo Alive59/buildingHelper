@@ -4,9 +4,17 @@
 
 Each case folder holds meta.json, footprint_lod2_regularized.geojson (GT outline,
 EPSG:6677), image.tif/.png (0.3 m ortho, north up), dsm.tif (0.05 m float32
-GeoTIFF, absolute elevation, row 0 = north), gen_imageonly.obj (the pipeline's
-mesh) and gt_lod2.obj, both y-up with EPSG x = obj x + off_e, EPSG y = obj z +
-off_n, height above the building base = obj y (meta gt_obj_origin_epsg6677).
+GeoTIFF, absolute elevation, row 0 = north), gen_imageonly.obj (the mesh of the
+GENERATIVE model, not of the plane-fitting pipeline) and gt_lod2.obj, both y-up
+with EPSG x = obj x + off_e, EPSG y = obj z + off_n, height above the building
+base = obj y (meta gt_obj_origin_epsg6677).
+
+Starting mesh. The repair loop starts from the last entry of "attempts". By
+default that is gen_imageonly.obj (route "AR"). With --start-meshes DIR it is
+DIR/<case>.obj instead (route "PF", the plane-fitting pipeline): a z-up mesh in
+metres, +x east, +y north, with DIR/origins.json = {"<case>": [e, n] or
+[e, n, z0]}: vertex (x, y, z) stands at EPSG:6677 (e + x, n + y), z - z0 above
+the building base (z0 = 0 when left out).
 
 Frames. Queue entries use metres, +x east, +y north, z up, origin at the centre
 of the footprint bounding box, ground_z 0 = the building base. (x, y, z)_obj ->
@@ -18,9 +26,11 @@ convert.py, sampled on the same 128-px grid as import_cases. The DSM is not
 shifted to fit the LoD2 model and sits about 1 m below the GT roof.
 height_m is the GT model's height (this is the GT arm).
 
-The footprint is the regularized GT outline's outer ring: courtyard holes are
-dropped (the builder has none) and counted in notes. GT is used for the hidden
-scorer references only, as in import_cases.
+The footprint is the outer ring of the chosen outline (--footprint, default the
+regularized GT outline). Courtyard rings go to "footprint_holes": the fit
+measure and the position actions leave them open, the builder (rebuild_full)
+ignores them. GT is used for the hidden scorer references only, as in
+import_cases.
 """
 import argparse
 import json
@@ -76,8 +86,30 @@ def obj_to_local(path: Path, off_e: float, off_n: float, centre: np.ndarray) -> 
                 [(a, c, b) for a, b, c in m.faces])  # mirror: reverse winding
 
 
+def _ring(points) -> list[list[float]]:
+    pts = [[round(float(x), 2), round(float(y), 2)] for x, y in points]
+    while len(pts) > 1 and pts[0] == pts[-1]:
+        pts.pop()
+    return [p for i, p in enumerate(pts) if p != pts[i - 1]]
+
+
+def start_mesh_to_local(start_dir: Path, name: str, centre: np.ndarray) -> Mesh:
+    """DIR/<case>.obj (z up, metres) moved into the queue frame with DIR/origins.json."""
+    path, origins = start_dir / f"{name}.obj", start_dir / "origins.json"
+    if not path.is_file():
+        raise FileNotFoundError(f"no starting mesh for {name}: {path}")
+    if not origins.is_file():
+        raise FileNotFoundError(f"{origins} is missing: it gives each mesh's origin in EPSG:6677")
+    origin = json.loads(origins.read_text()).get(name)
+    if origin is None or len(origin) not in (2, 3):
+        raise ValueError(f"{origins} has no [e, n] or [e, n, z0] for {name}")
+    e, n, z0 = float(origin[0]), float(origin[1]), float(origin[2]) if len(origin) == 3 else 0.0
+    m = Mesh.read_obj(path)
+    return Mesh([(x + e - centre[0], y + n - centre[1], z - z0) for x, y, z in m.vertices], list(m.faces))
+
+
 def import_taito_case(case_dir: Path, queue_dir: Path, use_gt: bool = True, step_px: int = 3,
-                      footprint: str = "regularized") -> dict:
+                      footprint: str = "regularized", start_meshes: Path | None = None) -> dict:
     meta = json.loads((case_dir / "meta.json").read_text())
     name = meta.get("case", case_dir.name)
     geom = json.loads((case_dir / FOOTPRINTS[footprint]).read_text())["features"][0]["geometry"]
@@ -87,15 +119,18 @@ def import_taito_case(case_dir: Path, queue_dir: Path, use_gt: bool = True, step
     outer = rings[0]
     lo, hi = outer.min(axis=0), outer.max(axis=0)
     centre = (lo + hi) / 2
-    pts = [[round(float(x), 2), round(float(y), 2)] for x, y in outer - centre]
-    while len(pts) > 1 and pts[0] == pts[-1]:
-        pts.pop()
-    fp = [p for i, p in enumerate(pts) if p != pts[i - 1]]
+    fp = _ring(outer - centre)
+    holes = [h for h in (_ring(r - centre) for r in rings[1:]) if len(h) >= 3]
 
     files = queue_dir / "files" / name
     files.mkdir(parents=True, exist_ok=True)
     off_e, off_n = meta["gt_obj_origin_epsg6677"]
-    obj_to_local(case_dir / "gen_imageonly.obj", off_e, off_n, centre).write_obj(files / "gen.obj")
+    if start_meshes is None:
+        obj_to_local(case_dir / "gen_imageonly.obj", off_e, off_n, centre).write_obj(files / "gen.obj")
+        attempt, start = {"route": "AR", "mesh_path": f"files/{name}/gen.obj"}, "generative model (gen_imageonly.obj)"
+    else:
+        start_mesh_to_local(Path(start_meshes), name, centre).write_obj(files / "start.obj")
+        attempt, start = {"route": "PF", "mesh_path": f"files/{name}/start.obj"}, "plane-fitting pipeline"
     local_gt = obj_to_local(case_dir / "gt_lod2.obj", off_e, off_n, centre)
 
     # Same 128-px grid as import_cases, in array order (row 0 = south), local frame.
@@ -141,16 +176,16 @@ def import_taito_case(case_dir: Path, queue_dir: Path, use_gt: bool = True, step
     refs["roof_image"] = f"files/{name}/roof.png"
 
     entry = {
-        "id": name, "source_id": meta.get("id"), "footprint": fp, "ground_z": 0.0,
+        "id": name, "source_id": meta.get("id"), "footprint": fp, "footprint_holes": holes, "ground_z": 0.0,
         "height_m": round(height, 2), "height_source": "ground-truth model",
         "dsm_label": "Measured DSM (height above estimated ground)",
         "height_map_label": "Measured DSM height map", "dsm_source": "measured",
         "dsm_samples": [[round(float(x), 2), round(float(y), 2), round(float(z), 2)]
                         for x, y, z in zip(xs[keep], ys[keep], vals[keep])],
         "refs": refs,
-        "attempts": [{"route": "AR", "mesh_path": f"files/{name}/gen.obj"}],
+        "attempts": [attempt],
         "notes": {"kit": "taito_over256", "footprint": footprint, "footprint_vertices": len(fp),
-                  "footprint_holes_dropped": len(rings) - 1, "dsm_block_m": round(cell, 3)},
+                  "footprint_holes": len(holes), "start_mesh": start, "dsm_block_m": round(cell, 3)},
     }
     if use_gt:
         tops = top_heights(local_gt, xs, ys)
@@ -171,13 +206,16 @@ def main() -> None:
     p.add_argument("kit_dir", type=Path)
     p.add_argument("queue_dir", type=Path)
     p.add_argument("--footprint", choices=list(FOOTPRINTS), default="regularized")
+    p.add_argument("--start-meshes", type=Path,
+                   help="directory of <case>.obj starting meshes + origins.json (plane-fitting pipeline)")
     p.add_argument("--no-gt", action="store_true")
     a = p.parse_args()
     cases = find_kit_cases(a.kit_dir)
     for d in cases:
-        e = import_taito_case(d, a.queue_dir, use_gt=not a.no_gt, footprint=a.footprint)
+        e = import_taito_case(d, a.queue_dir, use_gt=not a.no_gt, footprint=a.footprint,
+                              start_meshes=a.start_meshes)
         print(f"{e['id']}: {len(e['footprint'])} footprint vertices, {len(e['dsm_samples'])} DSM samples, "
-              f"{e['notes']['footprint_holes_dropped']} holes dropped")
+              f"{e['notes']['footprint_holes']} courtyards, start mesh: {e['notes']['start_mesh']}")
     print(f"{len(cases)} cases -> {a.queue_dir}")
 
 

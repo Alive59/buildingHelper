@@ -41,9 +41,31 @@ def _result(V: np.ndarray, F: list[tuple], notes: list[str]) -> tuple[Mesh, list
 
 
 def _nearest(line, xy: np.ndarray) -> np.ndarray:
+    """Nearest point on a line, or on the nearest of several lines (an outline with courtyards)."""
     import shapely
     pts = shapely.points(xy)
-    return shapely.get_coordinates(shapely.line_interpolate_point(line, shapely.line_locate_point(line, pts)))
+    best, best_d = None, None
+    for part in shapely.get_parts(line):
+        part = shapely.linestrings(shapely.get_coordinates(part))
+        on = shapely.line_interpolate_point(part, shapely.line_locate_point(part, pts))
+        d = shapely.distance(on, pts)
+        if best is None:
+            best, best_d = shapely.get_coordinates(on), d
+        else:
+            closer = d < best_d
+            best = np.where(closer[:, None], shapely.get_coordinates(on), best)
+            best_d = np.where(closer, d, best_d)
+    return best
+
+
+def _outline(fp):
+    """The footprint outline: the outer ring and the rings of its courtyards."""
+    return fp.boundary
+
+
+def _outline_corners(fp) -> np.ndarray:
+    import shapely
+    return np.vstack([shapely.get_coordinates(r)[:-1] for r in [fp.exterior, *fp.interiors]])
 
 
 def _lines(geom):
@@ -88,13 +110,13 @@ def _edges(model: SurfaceModel) -> list[tuple[int, int]]:
 def _front(fp, piece):
     """The border of `piece` that is not footprint outline: the mesh outline along the area."""
     import shapely
-    return _lines(shapely.difference(piece.boundary, fp.exterior.buffer(1e-3)))
+    return _lines(shapely.difference(piece.boundary, _outline(fp).buffer(1e-3)))
 
 
 def _corners(fp, piece) -> np.ndarray:
     """The corners of the footprint on the border of `piece` that the mesh outline does not reach."""
     import shapely
-    xy = shapely.get_coordinates(fp.exterior)[:-1]
+    xy = _outline_corners(fp)
     keep = shapely.distance(shapely.points(xy), piece) <= 1e-3
     front = _front(fp, piece)
     if front is not None and not front.is_empty:
@@ -197,7 +219,7 @@ def _clip(model: SurfaceModel, building: dict, piece, cut: bool, at: str, slide:
                            f"through it over {MIN_CUT_M} m or more: nothing to pull in")
         mesh, notes = _clip(_split_edges(model, cuts), building, piece, False, at, slide)
         return mesh, [f"no vertex stood in the area: {len(cuts)} edges that cross it got a new vertex there first"] + notes
-    target = _nearest(fp.exterior, V[move, :2])
+    target = _nearest(_outline(fp), V[move, :2])
     corners = _corners(fp, piece)
     if not cut and len(corners):
         # The new vertices of a cut go to the footprint corner the edge ran across, so the
@@ -257,7 +279,7 @@ def _extend(model: SurfaceModel, building: dict, piece, cut: bool, at: str) -> t
     V = model.V.copy()
     limit = MAX_MOVE_SHARE * _width(fp)
     room = piece.buffer(1e-3)
-    corners_all = shapely.get_coordinates(fp.exterior)[:-1]
+    corners_all = _outline_corners(fp)
     moved, steps, blocked = [], [], 0
     for v in np.flatnonzero(shapely.distance(shapely.points(V[:, :2]), front) <= NEAR_M):
         p = V[v, :2]
@@ -273,8 +295,8 @@ def _extend(model: SurfaceModel, building: dict, piece, cut: bool, at: str) -> t
         if not reach:
             continue
         far = max(shapely.get_coordinates(reach[0]), key=lambda c: float(np.linalg.norm(c - p)))
-        if shapely.Point(far).distance(fp.exterior) <= 5e-3:
-            far = _nearest(fp.exterior, far[None, :])[0]      # exactly on the outline, not a hair past it
+        if shapely.Point(far).distance(_outline(fp)) <= 5e-3:
+            far = _nearest(_outline(fp), far[None, :])[0]      # exactly on the outline, not a hair past it
             near_corner = corners_all[np.linalg.norm(corners_all - far, axis=1) <= 5e-3]
             far = near_corner[0] if len(near_corner) else far
         step = float(np.linalg.norm(far - p))

@@ -67,7 +67,16 @@ with model, settings and git commit). Bring back that one zip.
   do not change. Use it with its own `--out` and `--queue` to compare with the default `--dsm pred`.
 - `--kit taito` imports the Taito over-256 kit (`eval12_over256/taito_inputs12_over256_1127`): GT
   footprint (regularized, holes dropped), the ortho cropped to it, the measured `dsm.tif` minus
-  `dsm_ground_m` as the height samples and image, `gen_imageonly.obj` as the prior attempt. Needs Pillow.
+  `dsm_ground_m` as the height samples and image, `gen_imageonly.obj` (the generative model's mesh) as the prior attempt. Needs Pillow.
+- `--start-meshes DIR` (taito kit) starts from the plane-fitting pipeline's meshes instead of the
+  generative model's: `DIR/<case>.obj`, z up, metres, +x east, +y north, and `DIR/origins.json` =
+  `{"<case>": [e, n]}` or `[e, n, z0]` (vertex (x, y, z) stands at EPSG:6677 (e + x, n + y), z - z0 above
+  the building base). The queue entry then lists that mesh alone (route `PF`).
+- `--footprint regularized|gt|extracted` (taito kit) picks the outline the queue takes. Courtyard rings
+  are kept as `footprint_holes`: the fit measure and clip / extend leave them open; `rebuild_full` and
+  `snap_wall` see the outer ring only.
+- `--max-faces N` sets the face limit of the gate and of `q_faces` (default 256, the generative model's
+  sequence length); `0` switches the limit off. `calibrate` takes the same option.
 - An existing `runs/qwen12` is never overwritten: `--fresh` moves it to
   `runs/qwen12.prev-<time>` first.
 

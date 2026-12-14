@@ -21,7 +21,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from .config import Budget, RepairBudget
+from .config import Budget, RepairBudget, NO_FACE_LIMIT
 from .gate import SCORERS, make_gate
 from .harness import Harness
 from .import_cases import import_case
@@ -74,13 +74,17 @@ def prepare_out(out: Path, fresh: bool) -> Path | None:
 
 
 def import_queue(cases: list[Path], queue: Path, use_gt: bool = True, dsm: str = "pred",
-                 kit: str = "kashiwa") -> list[str]:
+                 kit: str = "kashiwa", footprint: str = "regularized",
+                 start_meshes: Path | None = None) -> list[str]:
     queue.mkdir(parents=True, exist_ok=True)
     ids = []
     for d in cases:
         if kit == "taito":
             from .import_taito import import_taito_case
-            e = import_taito_case(d, queue, use_gt=use_gt)
+            try:
+                e = import_taito_case(d, queue, use_gt=use_gt, footprint=footprint, start_meshes=start_meshes)
+            except (FileNotFoundError, ValueError) as err:
+                raise SetupError(str(err)) from err
         else:
             e = import_case(d, queue, use_gt=use_gt, dsm=dsm)
         ids.append(e["id"])
@@ -120,14 +124,17 @@ def run(a: argparse.Namespace) -> Path:
         print(f"      previous run moved to {moved}", flush=True)
 
     print(f"[2/4] importing {len(cases)} cases into {a.queue}", flush=True)
-    ids = import_queue(cases, a.queue, use_gt=not a.no_gt, dsm=a.dsm, kit=a.kit)
+    if a.kit != "taito" and (a.start_meshes or a.footprint != "regularized"):
+        raise SetupError("--start-meshes and --footprint work with --kit taito only")
+    ids = import_queue(cases, a.queue, use_gt=not a.no_gt, dsm=a.dsm, kit=a.kit, footprint=a.footprint,
+                       start_meshes=a.start_meshes)
 
     if a.llm == "stub":
         llm = StubLLM(json.loads(a.stub_script.read_text()) if a.stub_script else {})
     else:
         llm = OpenAICompatLLM(a.base_url, a.model, a.api_key, a.json_mode, max_tokens=a.max_tokens,
                               vision=not a.no_vision, extra_body=a.extra_body)
-    gate = make_gate(a.scorer, a.score_min)
+    gate = make_gate(a.scorer, a.score_min, a.max_faces)
     repair = a.loop == "repair"
     default = RepairBudget() if repair else Budget()
     steps, minutes = a.steps or default.max_steps, a.minutes or default.max_minutes
@@ -140,7 +147,9 @@ def run(a: argparse.Namespace) -> Path:
             "json_mode": a.json_mode, "vision": not a.no_vision, "extra_body": a.extra_body,
             "max_tokens": a.max_tokens, "budget": {"steps": budget.max_steps, "minutes": budget.max_minutes,
                                                     **({"rebuilds": budget.max_rebuilds, "roof_type": budget.roof_type} if repair else {})},
-            "loop": a.loop, "gt_reference": not a.no_gt, "kit": a.kit, "dsm": "measured" if a.kit == "taito" else a.dsm, "scorer": a.scorer,
+            "loop": a.loop, "gt_reference": not a.no_gt, "kit": a.kit, "footprint": a.footprint,
+            "start_meshes": str(a.start_meshes) if a.start_meshes else None,
+            "max_faces": None if gate.thresholds.max_faces >= NO_FACE_LIMIT else gate.thresholds.max_faces, "dsm": "measured" if a.kit == "taito" else a.dsm, "scorer": a.scorer,
             "score": {"name": gate.score_name, "min": gate.score_min}, "git_commit": git_commit(),
             "python": platform.python_version(), "host": platform.node()}
 
@@ -212,6 +221,14 @@ def parser() -> argparse.ArgumentParser:
                    help="height inputs the LLM sees: pred (ndsm_pred, default) or gt (GT roof surface)")
     p.add_argument("--kit", choices=["kashiwa", "taito"], default="kashiwa",
                    help="case layout: kashiwa (gen-model cases) or taito (over-256 kit: measured dsm.tif; --dsm ignored)")
+    p.add_argument("--footprint", choices=["regularized", "gt", "extracted"], default="regularized",
+                   help="taito kit: which footprint outline the queue takes (courtyards are kept as holes)")
+    p.add_argument("--start-meshes", type=Path,
+                   help="taito kit: directory of <case>.obj + origins.json to start from (plane-fitting "
+                        "pipeline meshes) instead of the kit's gen_imageonly.obj (generative model)")
+    p.add_argument("--max-faces", type=int,
+                   help="face limit of the gate and of q_faces (default 256, the generative model's "
+                        "sequence length); 0 = no limit")
     p.add_argument("--skip-preflight", action="store_true", help="do not check GET /models first")
     return p
 

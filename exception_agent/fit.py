@@ -267,7 +267,11 @@ def plan_outline(mesh: Mesh, grid: float = 1e-4):
 
 def footprint_polygon(building: dict, grid: float = 1e-4):
     shapely = _shapely()
-    poly = shapely.make_valid(shapely.Polygon([(float(x), float(y)) for x, y in building["footprint"]]))
+    ring = lambda pts: [(float(x), float(y)) for x, y in pts]
+    holes = [ring(h) for h in building.get("footprint_holes") or [] if len(h) >= 3]     # courtyards
+    poly = shapely.make_valid(shapely.Polygon(ring(building["footprint"]), holes))
+    if poly.geom_type != "Polygon":       # make_valid split it: keep the largest piece
+        poly = max((g for g in shapely.get_parts(poly) if g.geom_type == "Polygon"), key=lambda g: g.area)
     return shapely.set_precision(poly, grid)
 
 

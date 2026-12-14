@@ -2,8 +2,13 @@
 from dataclasses import dataclass
 
 
+NO_FACE_LIMIT = 10 ** 9   # max_faces value that stands for "no limit"
+
+
 @dataclass(frozen=True)
 class GateThresholds:
+    # 256 is the generative model's sequence length. Meshes of the plane-fitting pipeline have
+    # 224 to 848 faces on the Taito cases; NO_FACE_LIMIT (--max-faces 0) switches the limit off.
     max_faces: int = 256
     brice_min: float = 0.5  # placeholder: replace with the pipeline's BRICE threshold
     # BMQI defines no pass mark. Its samples put good models at 0.97+ and models with one

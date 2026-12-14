@@ -622,3 +622,50 @@ def test_with_roof_type_free_the_scores_alone_decide(tmp_path):
                             max_steps=1, roof_type="free").values()
     assert steps[0]["result"] == "kept"
     assert any(r.pitch_deg > 5 for r in build_model(Mesh.read_obj(outcome["mesh_path"]), 0.0).roofs())
+
+
+def test_a_courtyard_in_the_footprint_stays_open():
+    from exception_agent.footprint_fix import clip_to_footprint
+    fp = [[0, 0], [20, 0], [20, 20], [0, 20]]
+    court = [[6, 6], [14, 6], [14, 14], [6, 14]]
+    box = build(spec("flat"), fp, 0.0)                         # the roof covers the courtyard too
+    plain = {"id": "c", "footprint": fp, "ground_z": 0.0}
+    b = {**plain, "footprint_holes": [court]}
+    assert fit_position(box, plain)[0] > 0.99
+    q, data = fit_position(box, b)
+    assert q < 0.9 and data["outside_m2"] == pytest.approx(64.0, abs=0.1)
+    region = next(r for r in localize("position", build_model(box, 0.0), b) if r.kind == "outside_footprint")
+    assert region.shape.area == pytest.approx(64.0, abs=0.1)
+    # a ring of four blocks around the courtyard fits; a clip elsewhere finds the courtyard's edges too
+    ring = {"parts": [{"name": f"p{i}", "footprint": part, "eave_height": 5.0, "roof": spec("flat")["parts"][0]["roof"]}
+                      for i, part in enumerate([[[0, 0], [20, 0], [20, 6], [0, 6]], [[0, 14], [20, 14], [20, 20], [0, 20]],
+                                                [[0, 6], [6, 6], [6, 14], [0, 14]], [[14, 6], [20, 6], [20, 14], [14, 14]]])]}
+    assert fit_position(build(ring, fp, 0.0), b)[0] > 0.99
+    # a block with a 1.5 m wedge into the courtyard is pulled back onto the courtyard's edge
+    over = {"parts": [{**p, "footprint": [[0, 6], [6, 6], [7.5, 10], [6, 14], [0, 14]]} if p["name"] == "p2" else p
+                      for p in ring["parts"]]}
+    mesh = build(over, fp, 0.0)
+    assert fit_position(mesh, b)[1]["outside_m2"] == pytest.approx(6.0, abs=0.1)
+    model = build_model(mesh, 0.0)
+    region = next(r for r in localize("position", model, b) if r.kind == "outside_footprint")
+    clipped, _ = clip_to_footprint(model, b, region.shape)
+    assert fit_position(clipped, b)[1]["outside_m2"] == pytest.approx(0.0, abs=0.05)
+    assert np.asarray(clipped.vertices)[:, 0].max() == pytest.approx(20.0)      # nothing went to the outer ring
+
+
+def test_the_face_limit_can_be_switched_off():
+    from exception_agent.config import NO_FACE_LIMIT
+    from exception_agent.gate import pass_conditions
+    from exception_agent.repair_loop import repair_system_prompt
+    assert make_gate("stub").thresholds.max_faces == 256 and make_gate("stub", max_faces=400).thresholds.max_faces == 400
+    th = make_gate("stub", max_faces=0).thresholds
+    assert th.max_faces == NO_FACE_LIMIT
+    assert not any("triangle faces" in line for line in pass_conditions(th, "brice"))
+    assert any("at most 256 triangle faces" in line for line in pass_conditions(GateThresholds(), "brice"))
+    assert "face count" not in repair_system_prompt(0.8, th.max_faces, 0.0) and "face count at most 256" in repair_system_prompt(0.8, 256, 0.0)
+    # a 12-face box is over a limit of 8 and fine without a limit
+    box, b = build(spec("flat"), FP, 0.0), building()
+    from dataclasses import replace
+    assert IntrinsicScorer(replace(GateThresholds(), max_faces=8))(box, b).subscores["q_faces"] < 1.0
+    report = IntrinsicScorer(th)(box, b)
+    assert report.subscores["q_faces"] == 1.0 and "no limit" in " ".join(report.lines())

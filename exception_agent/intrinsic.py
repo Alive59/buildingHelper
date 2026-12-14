@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .config import GateThresholds
+from .config import GateThresholds, NO_FACE_LIMIT
 from .fit import FitParams, fit_height, fit_position, score_from_defect, soft_min
 from .mesh import Mesh
 
@@ -83,7 +83,8 @@ class IntrinsicReport:
         out = []
         for name, value in sorted(self.subscores.items(), key=lambda kv: (kv[1], kv[0])):
             state = f"FAILS (needs {self.mark(name):g})" if value < self.mark(name) else "passes"
-            extra = f" ({self.faces} faces, limit {self.max_faces})" if name == "q_faces" else ""
+            extra = (f" ({self.faces} faces, " + (f"limit {self.max_faces})" if self.max_faces < NO_FACE_LIMIT else "no limit)")
+                     if name == "q_faces" else "")
             out.append(f"{name} {value:.2f} {state} [{REGIME_OF[name]}] {MEANING[name]}{extra}")
         return out
 

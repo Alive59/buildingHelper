@@ -84,3 +84,36 @@ def test_taito_height_image_is_north_up(tmp_path, kit):
     assert img[h // 5, w // 5] > 100      # north-west arm
     assert img[h // 5, 4 * w // 5] == 0   # north-east is empty
     assert img[4 * h // 5, 4 * w // 5] > 100  # south-east arm
+
+
+def test_taito_start_mesh_from_the_plane_fitting_pipeline_replaces_the_generative_mesh(tmp_path, kit):
+    start = tmp_path / "start"
+    start.mkdir()
+    flat = {"parts": [{"name": "main", "footprint": None, "eave_height": 9.0,
+                       "roof": {"type": "flat", "rise": 0.0, "ridge_axis": None, "upslope_azimuth_deg": None}}]}
+    local = build(flat, L, 0.0)                   # z up, origin at the SW corner of the L, base at z = 2
+    Mesh([(x, y, z + 2.0) for x, y, z in local.vertices], local.faces).write_obj(start / "case01_test.obj")
+    (start / "origins.json").write_text(json.dumps({"case01_test": [X0, Y0, 2.0]}))
+    q = tmp_path / "q"
+    e = import_taito_case(kit, q, start_meshes=start)
+    assert e["attempts"] == [{"route": "PF", "mesh_path": "files/case01_test/start.obj"}]
+    assert e["notes"]["start_mesh"] == "plane-fitting pipeline" and not (q / "files/case01_test/gen.obj").exists()
+    m = Mesh.read_obj(q / e["attempts"][0]["mesh_path"])
+    v = np.asarray(m.vertices)
+    assert sum(np.dot(v[a], np.cross(v[b], v[c])) for a, b, c in m.faces) > 0           # outward, not mirrored
+    assert m.top_z_at(-7.0, 6.0) == pytest.approx(9.0) and m.top_z_at(7.0, 6.0) is None  # same frame as the GT
+    assert v[:, 2].min() == pytest.approx(0.0)
+    with pytest.raises(FileNotFoundError):
+        import_taito_case(kit, tmp_path / "q2", start_meshes=tmp_path / "nowhere")
+
+
+def test_taito_courtyard_rings_are_kept_as_footprint_holes(tmp_path, kit):
+    path = kit / "footprint_lod2_regularized.geojson"
+    geo = json.loads(path.read_text())
+    hole = [[X0 + 1, Y0 + 1], [X0 + 1, Y0 + 4], [X0 + 5, Y0 + 4], [X0 + 5, Y0 + 1], [X0 + 1, Y0 + 1]]
+    geo["features"][0]["geometry"]["coordinates"].append(hole)
+    path.write_text(json.dumps(geo))
+    e = import_taito_case(kit, tmp_path / "q")
+    assert e["notes"]["footprint_holes"] == 1 and len(e["footprint"]) == 6
+    assert e["footprint_holes"] == [[[-9.0, -7.0], [-9.0, -4.0], [-5.0, -4.0], [-5.0, -7.0]]]
+    assert not any(-9 < x < -5 and -7 < y < -4 for x, y, _ in e["dsm_samples"])      # no DSM sample in the courtyard
