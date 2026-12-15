@@ -1,0 +1,226 @@
+"""Underfit faces and shape consistency (structure.py) and their regimes in the repair loop, on a
+synthetic 20 x 12 m building with a DSM grid."""
+import json
+import math
+
+import numpy as np
+import pytest
+
+from exception_agent.builder import build
+from exception_agent.config import RepairBudget
+from exception_agent.fit import FitParams
+from exception_agent.gate import make_gate, structure_defects
+from exception_agent.llm import AcceptLLM, StubLLM
+from exception_agent.mesh import Mesh
+from exception_agent.repair_actions import parse_repair_action
+from exception_agent.repair_loop import RepairHarness
+from exception_agent.roofmap import Cell, RoofMap
+
+shapely = pytest.importorskip("shapely")
+pytest.importorskip("scipy")
+from exception_agent import structure as S  # noqa: E402
+from exception_agent import valid as V  # noqa: E402
+
+FP = [[0, 0], [20, 0], [20, 12], [0, 12]]
+PX, X0, Y0 = 0.05, -1.0, -1.0
+XN, YN = np.meshgrid(X0 + PX / 2 + np.arange(440) * PX, Y0 + PX / 2 + np.arange(280) * PX)
+T25 = math.tan(math.radians(25))
+PARAMS = dict(by=None, surface=None, surfaces=None, faces=None, also=None, pitch_deg=None, azimuth_deg=None,
+              height_m=None, z_m=None, footprint_edge=None, tolerance_m=None, bounds=None)
+
+
+def act(action, target=None, diagnosis=None, **p):
+    return dict(action=action, reason="r", target=target, params={**PARAMS, **p}, geometry=None, diagnosis=diagnosis)
+
+
+def inside(x, y):
+    return (x > 0) & (x < 20) & (y > 0) & (y < 12)
+
+
+def gable(x, y):
+    """A gable roof, ridge along x at y = 6, eaves at 5 m, 25 deg."""
+    return np.where(inside(x, y), 5.0 + T25 * np.minimum(y, 12 - y), 0.0)
+
+
+def two_levels(x, y):
+    """A level roof at 5 m with its east part (x > 12) at 7 m."""
+    return np.where(inside(x, y), np.where(x > 12, 7.0, 5.0), 0.0)
+
+
+def grid(truth, noise=0.03):
+    return truth(XN, YN) + np.random.default_rng(0).normal(0, noise, XN.shape)
+
+
+def frame(truth):
+    return V.Frame(grid(truth), PX, X0, Y0, shapely.Polygon(FP))
+
+
+def flat(z):
+    return RoofMap([Cell("R1", shapely.box(0, 0, 20, 12), (0.0, 0.0, z), "R1")], 0.0)
+
+
+def lopsided():
+    """The gable as the pipeline might leave it: the south side too gentle, the ridge 1 m off."""
+    return RoofMap([Cell("R1", shapely.box(0, 0, 20, 7), (0.0, 0.40, 5.0), "R1"),
+                    Cell("R2", shapely.box(0, 7, 20, 12), (0.0, -0.56, 5.0 + 0.40 * 7 + 0.56 * 7), "R2")], 0.0)
+
+
+def rounded():
+    """The gable with its ridge rounded into a level strip 2 m wide."""
+    return RoofMap([Cell("R1", shapely.box(0, 0, 20, 5), (0.0, T25, 5.0), "R1"),
+                    Cell("R2", shapely.box(0, 7, 20, 12), (0.0, -T25, 5.0 + 12 * T25), "R2"),
+                    Cell("R3", shapely.box(0, 5, 20, 7), (0.0, 0.0, 5.0 + 5 * T25), "R3")], 0.0)
+
+
+# --- the measures ----------------------------------------------------------------------------
+
+def test_a_level_face_over_a_gable_is_split_along_the_fold_where_the_dsm_planes_meet():
+    o, = S.find_underfit(flat(7.8), frame(gable))
+    assert o.kind == "split" and o.how == "fold" and o.sid == "R1"
+    assert o.before_m > 1.0 and o.after_m < 0.05
+    (xa, ya), (xb, yb) = o.line
+    assert ya == pytest.approx(6.0, abs=0.05) and yb == pytest.approx(6.0, abs=0.05) and abs(xb - xa) > 19
+    assert sorted(round(V.pitch_of(p["plane"])) for p in o.pieces) == [25, 25]
+    mesh = o.roofmap.to_mesh()
+    assert mesh.top_z_at(10, 6) == pytest.approx(5 + 6 * T25, abs=0.05) and not sum(structure_defects(mesh).values())
+
+
+def test_two_roof_levels_in_one_face_are_split_by_a_step_along_the_building():
+    o, = S.find_underfit(flat(6.0), frame(two_levels))
+    assert o.how == "step" and o.line[0][0] == pytest.approx(12.0, abs=0.3)
+    mesh = o.roofmap.to_mesh()
+    assert mesh.top_z_at(5, 6) == pytest.approx(5.0, abs=0.05) and mesh.top_z_at(16, 6) == pytest.approx(7.0, abs=0.05)
+
+
+def test_a_face_that_follows_the_dsm_and_noise_on_it_are_not_underfit():
+    assert S.find_underfit(flat(5.0), frame(lambda x, y: np.where(inside(x, y), 5.0, 0.0))) == []
+    # a box of 1 x 1 m, 1.5 m high, on the roof: equipment, gone in the median over 1.25 m
+    box = lambda x, y: np.where(inside(x, y), np.where((abs(x - 10) < 0.5) & (abs(y - 6) < 0.5), 6.5, 5.0), 0.0)
+    assert S.find_underfit(flat(5.0), frame(box)) == []
+
+
+def test_a_rounded_ridge_goes_to_the_two_faces_that_meet_there():
+    offers = S.find_underfit(rounded(), frame(gable))
+    o = next(o for o in offers if o.sid == "R3")
+    assert o.kind == "rounded" and sorted(p["to"] for p in o.pieces) == ["R1", "R2"]
+    assert o.after_m < 0.5 * o.before_m
+    mesh = o.roofmap.to_mesh()
+    assert mesh.top_z_at(10, 6) == pytest.approx(5 + 6 * T25, abs=0.05)
+
+
+def test_a_gable_is_fitted_with_one_pitch_and_one_straight_ridge():
+    f = frame(gable)
+    p = S.fit_prism(lopsided(), f, ["R1", "R2"], "gable")
+    assert p.after_m < 0.05 < p.before_m
+    assert p.fitted["pitch"] == pytest.approx(25, abs=0.5) and p.fitted["ridge_height"] == pytest.approx(5 + 6 * T25, abs=0.05)
+    assert p.fitted["ridge_deg"] == pytest.approx(90.0)
+    assert len(p.roofmap.cells) == 2 and {round(c.pitch_deg) for c in p.roofmap.cells} == {25}
+    mesh = p.roofmap.to_mesh()
+    assert mesh.top_z_at(10, 6) == pytest.approx(5 + 6 * T25, abs=0.05) and not sum(structure_defects(mesh).values())
+    assert S.fit_prism(lopsided(), f, ["R1", "R2"], "box").after_m > 0.5      # a box does not fit a gable
+    assert S.why_not(p.before_m, p.after_m, "fit_prism") is None
+    assert "worse" in S.why_not(0.10, 0.40, "fit_prism")
+
+
+def test_a_hip_has_four_faces_of_one_pitch():
+    hip = lambda x, y: np.where(inside(x, y), 5.0 + T25 * np.minimum.reduce([y, 12 - y, x, 20 - x]), 0.0)
+    p = S.fit_prism(flat(6.0), frame(hip), ["R1"], "hip")
+    assert len(p.pieces) == 4 and p.after_m < 0.05
+    assert p.fitted["pitch"] == pytest.approx(25, abs=0.5) and p.fitted["ridge_deg"] == pytest.approx(90.0)
+    assert not sum(structure_defects(p.roofmap.to_mesh()).values())
+
+
+def test_a_prism_needs_one_connected_area_of_known_faces():
+    f = frame(gable)
+    rm = RoofMap([Cell("R1", shapely.box(0, 0, 8, 12), (0, 0, 6), "R1"), Cell("R2", shapely.box(8, 0, 12, 12), (0, 0, 7), "R2"),
+                  Cell("R3", shapely.box(12, 0, 20, 12), (0, 0, 6), "R3")], 0.0)
+    with pytest.raises(ValueError, match="connected"):
+        S.fit_prism(rm, f, ["R1", "R3"], "box")
+    with pytest.raises(ValueError, match="R9"):
+        S.fit_prism(rm, f, ["R9"], "box")
+
+
+def test_the_new_actions_parse_and_fit_prism_needs_its_faces_and_kind():
+    a = parse_repair_action(json.dumps(act("fit_prism", surfaces=["R1", "R2"], by="gable")))
+    assert a["params"]["by"] == "gable"
+    with pytest.raises(Exception, match="fit_prism requires"):
+        parse_repair_action(json.dumps(act("fit_prism", by="gable")))
+    assert parse_repair_action(json.dumps(act("split_surface")))["action"] == "split_surface"
+
+
+def test_the_nadir_view_colours_each_face_and_writes_a_picture(tmp_path):
+    from exception_agent.region_render import nadir_view
+    rm = lopsided()
+    path = tmp_path / "n.png"
+    assert nadir_view([(c.id, c.polygon, c.plane) for c in rm.cells], (0, 0, 20, 12), path,
+                      footprint=shapely.Polygon(FP), labels={"R1": (10, 3), "R2": (10, 9)})
+    assert path.stat().st_size > 1000
+
+
+# --- in the loop -----------------------------------------------------------------------------
+
+def run(tmp_path, truth, script, start, llm=None, **budget):
+    queue, out = tmp_path / "queue", tmp_path / "out"
+    (queue / "files" / "b").mkdir(parents=True)
+    np.savez_compressed(queue / "files" / "b" / "dsm_grid.npz", z=grid(truth).astype(np.float32), cell=PX, x0=X0, y0=Y0)
+    sx, sy = np.meshgrid(np.arange(0.4, 20, 0.8), np.arange(0.4, 12, 0.8))
+    samples = [[float(x), float(y), float(truth(x, y))] for x, y in zip(sx.ravel(), sy.ravel())]
+    start.to_mesh().write_obj(queue / "files" / "b.obj")
+    refs = {}
+    try:
+        from PIL import Image
+        Image.fromarray(np.full((140, 220, 3), 90, dtype=np.uint8)).save(queue / "files" / "b" / "roof.png")
+        refs = {"roof_image": "files/b/roof.png", "roof_image_frame": [-1.0, 13.0, 0.1]}
+    except ImportError:
+        pass
+    (queue / "b.json").write_text(json.dumps({
+        "id": "b", "footprint": FP, "ground_z": 0.0, "dsm_samples": samples, "_stub_reference": samples, "refs": refs,
+        "dsm_source": "measured", "dsm_grid": "files/b/dsm_grid.npz", "attempts": [{"route": "PF", "mesh_path": "files/b.obj"}]}))
+    RepairHarness(llm or StubLLM({"b": script}), make_gate("stub", max_faces=0), out, RepairBudget(**budget),
+                  fit=FitParams(dsm_offset="none")).run_queue(queue)
+    steps = out / "b" / "steps.jsonl"
+    return (json.loads((out / "b" / "outcome.json").read_text()),
+            [json.loads(line) for line in steps.read_text().splitlines()] if steps.is_file() else [],
+            Mesh.read_obj(out / "b" / "final.obj"))
+
+
+def test_the_loop_splits_an_underfit_face_then_asks_about_the_shape(tmp_path):
+    outcome, steps, final = run(tmp_path, gable, [act("split_surface"), act("dismiss", diagnosis="one whole gable")],
+                                flat(7.8))
+    assert [s["regime"] for s in steps] == ["underfit", "shape"]
+    assert [s["result"] for s in steps] == ["kept", "dismissed"]
+    assert steps[0]["region"]["kind"] == "underfit_split" and steps[0]["structure"]["after_m_built"] < 0.05
+    assert final.top_z_at(10, 6) == pytest.approx(5 + 6 * T25, abs=0.05)
+    assert outcome["stopped_by"] == "every GT-free sub-score passes and no underfit or shape region is left"
+    prompt = steps[0]["prompt"][1]["content"]
+    assert "Regime this step: underfit" in prompt and "the fold where the two planes meet" in prompt
+    assert any("DSM around the region" in label for label, _ in steps[0]["images"])
+    shape = steps[1]["prompt"][1]["content"]
+    assert "Regime this step: shape" in shape and "- fit_prism:" in shape
+    assert any(label.startswith("Nadir view of the mesh") for label, _ in steps[1]["images"])
+    assert "underfit regime" in steps[0]["prompt"][0]["content"]
+
+
+def test_fit_prism_makes_a_lopsided_gable_whole_and_a_second_fit_changes_nothing(tmp_path):
+    script = [act("fit_prism", surfaces=["R1", "R2"], by="gable"), act("fit_prism", surfaces=["G1.1", "G1.2"], by="gable"),
+              act("dismiss", diagnosis="one gable")]
+    outcome, steps, final = run(tmp_path, gable, script, lopsided())
+    assert steps[0]["regime"] == "shape" and steps[0]["result"] == "kept"
+    assert final.top_z_at(10, 6) == pytest.approx(5 + 6 * T25, abs=0.05)
+    assert final.top_z_at(10, 2) == pytest.approx(5 + 2 * T25, abs=0.05)
+
+
+def test_a_prism_that_fits_the_dsm_much_worse_is_rolled_back(tmp_path):
+    outcome, steps, final = run(tmp_path, gable, [act("fit_prism", surfaces=["R1", "R2"], by="box")], lopsided())
+    assert steps[0]["result"] == "rolled_back" and "ROLLED BACK" in outcome["summary"]
+    assert final.top_z_at(10, 2) == pytest.approx(5 + 2 * 0.40, abs=0.05)
+
+
+def test_the_accept_all_yardstick_builds_the_splits_and_dismisses_the_shape(tmp_path):
+    outcome, steps, final = run(tmp_path, gable, [], flat(7.8), llm=AcceptLLM())
+    assert [s["result"] for s in steps] == ["kept", "dismissed"]
+
+
+def test_refine_surfaces_and_off_do_not_raise_the_new_regimes(tmp_path):
+    outcome, steps, _ = run(tmp_path, gable, [], flat(7.8), refine="off")
+    assert steps == [] or all(s["regime"] not in ("underfit", "shape") for s in steps)

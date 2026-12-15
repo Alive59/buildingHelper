@@ -40,14 +40,20 @@ class StubLLM:
 
 
 class AcceptLLM:
-    """No model: answers every surfaces region with the first option the region offers, and gives
-    up on anything else. A yardstick for the surfaces regime (what the loop does when every part
+    """No model: answers every surfaces region with the first option the region offers, builds every
+    split an underfit region offers, dismisses the shape region, and gives up on anything else. A yardstick for the surfaces regime (what the loop does when every part
     and plane the DSM proposes is built), not a way to run the loop: it decides nothing."""
 
     def complete(self, messages, schema, building_id, timeout_s, images=()):
         import re
         user = messages[-1]["content"]
         empty = {k: None for k in schema["properties"]["params"]["anyOf"][0]["required"]}
+        if "\n- split_surface:" in user:          # an underfit region: the split or the rounded edge on offer
+            return json.dumps({"action": "split_surface", "reason": "accept-all yardstick", "target": None,
+                               "params": empty, "geometry": None, "diagnosis": None})
+        if "\n- fit_prism:" in user:              # the shape region needs a judgement of the pictures: none here
+            return json.dumps({"action": "dismiss", "reason": "accept-all yardstick", "target": None, "params": None,
+                               "geometry": None, "diagnosis": "the accept-all yardstick does not judge shapes"})
         offer = re.search(r'Offered, by "(level|plane)"', user)
         action = "build_part" if "\n- build_part:" in user else "replane_surface" if "\n- replane_surface:" in user else None
         if not offer or not action:

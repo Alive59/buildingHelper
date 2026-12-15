@@ -172,7 +172,7 @@ def run(tmp_path, truth, script, mesh=FLAT, source="measured", **budget):
     (queue / "b.json").write_text(json.dumps({
         "id": "b", "footprint": FP, "ground_z": 0.0, "dsm_samples": samples, "_stub_reference": samples, "refs": refs,
         "dsm_source": source, "dsm_grid": "files/b/dsm_grid.npz", "attempts": [{"route": "PF", "mesh_path": "files/b.obj"}]}))
-    RepairHarness(StubLLM({"b": script}), make_gate("stub", max_faces=0), out, RepairBudget(**budget),
+    RepairHarness(StubLLM({"b": script}), make_gate("stub", max_faces=0), out, RepairBudget(**{"refine": "surfaces", **budget}),
                   fit=FitParams(dsm_offset="none")).run_queue(queue)
     steps = out / "b" / "steps.jsonl"
     return (json.loads((out / "b" / "outcome.json").read_text()),
@@ -243,7 +243,8 @@ def test_the_accept_all_yardstick_builds_every_offer_and_then_stops(tmp_path):
     (queue / "b.json").write_text(json.dumps({
         "id": "b", "footprint": FP, "ground_z": 0.0, "dsm_samples": [[5.0, 5.0, 5.0]], "dsm_source": "measured",
         "dsm_grid": "files/b/dsm_grid.npz", "attempts": [{"route": "PF", "mesh_path": "files/b.obj"}]}))
-    RepairHarness(AcceptLLM(), make_gate("stub", max_faces=0), out, fit=FitParams(dsm_offset="none")).run_queue(queue)
+    RepairHarness(AcceptLLM(), make_gate("stub", max_faces=0), out, RepairBudget(refine="surfaces"),
+                  fit=FitParams(dsm_offset="none")).run_queue(queue)
     outcome = json.loads((out / "b" / "outcome.json").read_text())
     assert outcome["step_results"] == {"kept": 2} and outcome["intrinsic_end"]["data"]["valid"]["valid"] == 3
 

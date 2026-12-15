@@ -571,3 +571,60 @@ def image_closeup(image_path: Path, frame, bbox, path: Path, polylines=(), size:
     _draw_lines(img, _window_lines(polylines, cx, cy, half, size), _MAGENTA, 2)
     write_rgb_png(img, Path(path))
     return True
+
+
+# a fixed order of distinct hues for the faces of the nadir view (lightened by the shading)
+_FACE_COLOURS = [(66, 133, 244), (234, 67, 53), (251, 188, 5), (52, 168, 83), (171, 71, 188), (0, 172, 193),
+                 (255, 112, 67), (158, 157, 36), (92, 107, 192), (240, 98, 146), (121, 85, 72), (0, 137, 123)]
+
+
+def nadir_view(cells, bbox, path: Path, size: int = 448, margin_m: float = 2.0, footprint=None,
+               labels: dict | None = None) -> bool:
+    """Write a view of the mesh roof straight from above, in the same window as `image_closeup`
+    and `dsm_closeup`: each roof face (`cells`: [(name, shapely polygon, plane a, b, c)]) in its own
+    colour, shaded by its slope with the light from the north-west, borders between faces dark,
+    the building outline cyan, `labels` (text -> x, y) at their points. False when nothing is seen."""
+    import shapely
+    xa, ya, xb, yb = (float(c) for c in bbox)
+    half = max(xb - xa, yb - ya) / 2 + margin_m
+    cx, cy = (xa + xb) / 2, (ya + yb) / 2
+    px = (np.arange(size) + 0.5) / size * 2 * half
+    WX, WY = np.meshgrid(cx - half + px, cy + half - px)
+    img = np.empty((size, size, 3))
+    img[:] = _WHITE
+    names = []
+    for name, _, _ in [(c[0], c[1], c[2]) for c in cells]:
+        if name not in names:
+            names.append(name)
+    light = np.array([-1.0, 1.0, 1.5])
+    light /= np.linalg.norm(light)
+    seen = False
+    lines = []
+    for name, poly, plane in cells:
+        m = shapely.contains_xy(poly, WX, WY)
+        if not m.any():
+            continue
+        seen = True
+        a, b, _ = plane
+        n = np.array([-a, -b, 1.0])
+        n /= np.linalg.norm(n)
+        shade = 0.55 + 0.45 * float(np.clip(n @ light, 0, 1))
+        col = np.array(_FACE_COLOURS[names.index(name) % len(_FACE_COLOURS)], float)
+        img[m] = np.clip(col * shade + (1 - shade) * 40, 0, 255)
+        lines += [np.asarray(r.coords)[:, :2] for g in getattr(poly, "geoms", [poly]) for r in (g.exterior, *g.interiors)]
+    if not seen:
+        return False
+    _draw_lines(img, _window_lines(lines, cx, cy, half, size), _OUTLINE, 1)
+    if footprint is not None:
+        _draw_lines(img, _window_lines(_rings(footprint), cx, cy, half, size), _CYAN, 2)
+    for text, (x, y) in (labels or {}).items():
+        bitmap = _text_bitmap(text)
+        u, v = (x - (cx - half)) / (2 * half) * size, ((cy + half) - y) / (2 * half) * size
+        bh, bw = bitmap.shape[0] + 4, bitmap.shape[1] + 4
+        x0, y0 = int(min(max(u - bw / 2, 0), size - bw)), int(min(max(v - bh / 2, 0), size - bh))
+        _fill_rect(img, x0, y0, x0 + bw, y0 + bh, _BOX_EDGE)
+        _fill_rect(img, x0 + 1, y0 + 1, x0 + bw - 1, y0 + bh - 1, _WHITE)
+        win = img[y0 + 2:y0 + 2 + bitmap.shape[0], x0 + 2:x0 + 2 + bitmap.shape[1]]
+        win[bitmap[:win.shape[0], :win.shape[1]]] = _TEXT
+    write_rgb_png(img, Path(path))
+    return True

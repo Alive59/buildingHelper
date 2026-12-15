@@ -15,8 +15,9 @@ from .localize import Region
 
 FOOTPRINT_ACTIONS = ("clip_to_footprint", "extend_to_footprint")     # footprint_fix.py: act on the region's area
 SURFACE_ACTIONS = ("build_part", "replane_surface")                   # valid.py + roofmap.py: what the DSM proposes
+STRUCTURE_ACTIONS = ("split_surface", "fit_prism")                    # structure.py + roofmap.py: underfit, shape
 OTHER_ACTIONS = ("dismiss", "rebuild_full", "give_up")
-REPAIR_ACTIONS = LOCAL_ACTIONS + FOOTPRINT_ACTIONS + SURFACE_ACTIONS + OTHER_ACTIONS
+REPAIR_ACTIONS = LOCAL_ACTIONS + FOOTPRINT_ACTIONS + SURFACE_ACTIONS + STRUCTURE_ACTIONS + OTHER_ACTIONS
 
 _NUM = {"type": ["number", "null"]}
 PARAMS_SCHEMA = {
@@ -25,10 +26,11 @@ PARAMS_SCHEMA = {
     "required": ["by", "surface", "surfaces", "faces", "also", "pitch_deg", "azimuth_deg", "height_m", "z_m",
                  "footprint_edge", "tolerance_m", "bounds"],
     "properties": {
-        "by": {"enum": ["patch", "stitch", "extend", "level", "plane", None],
-               "description": "close_hole: how; build_part and replane_surface: which of the planes on offer"},
+        "by": {"enum": ["patch", "stitch", "extend", "level", "plane", "gable", "hip", "shed", "box", None],
+               "description": "close_hole: how; build_part and replane_surface: which of the planes on offer; "
+                              "fit_prism: the prism"},
         "surface": {"type": ["string", "null"], "description": "close_hole by extend: the bordering surface"},
-        "surfaces": {"type": ["array", "null"], "items": {"type": "string"}, "description": "merge_surfaces"},
+        "surfaces": {"type": ["array", "null"], "items": {"type": "string"}, "description": "merge_surfaces, fit_prism"},
         "faces": {"type": ["array", "null"], "items": {"type": "integer"}, "description": "remove_faces"},
         "also": {"type": ["array", "null"], "items": {"type": "string"},
                  "description": "close_hole: other holes of the same kind to close the same way"},
@@ -82,6 +84,15 @@ ACTION_HELP = {
     "replane_surface": ("`target`: the roof surface. It takes the plane of the DSM cells under it; its outline in "
                         "plan stays, and walls are made where it then stands off its neighbours. `params.by`: "
                         '"level" or "plane", whichever the region offers.'),
+    "split_surface": ("No target. The face is changed as the region offers: split along the magenta line, each "
+                      "side on its own plane (an underfit face), or its area given to the neighbours named, which then "
+                      "meet at one sharp line (a rounded edge). Walls are made where the sides stand apart. Kept when "
+                      "the mean distance to the DSM over the face falls as offered and the solid stays closed."),
+    "fit_prism": ("`params.surfaces`: the roof faces that make one prism (they must form one connected area). "
+                  '`params.by`: "gable", "hip", "shed" or "box". They are replaced by that prism fitted to the DSM over '
+                  "their area, along the building's directions: one pitch, one straight ridge, the faces cut where "
+                  "the prism's planes meet. Kept unless the mean distance to the DSM over that area rises by more than "
+                  "the region says, or the solid breaks."),
     "snap_wall": "`target`: a wall. `params.footprint_edge`: index k of the footprint edge whose line the wall moves to.",
     "straighten_wall": "`target`: a wall. Its plane becomes vertical through its centre.",
     "merge_surfaces": "`params.surfaces`: two or more neighbouring surfaces of one kind; they become one plane.",
@@ -119,8 +130,11 @@ def parse_repair_action(raw: str) -> dict:
         raise RejectedOutput(f"{kind} requires a non-empty diagnosis")
     if kind == "rebuild_full" and action["geometry"] is None:
         raise RejectedOutput("rebuild_full requires geometry")
-    if kind in LOCAL_ACTIONS + FOOTPRINT_ACTIONS + SURFACE_ACTIONS:
+    if kind in LOCAL_ACTIONS + FOOTPRINT_ACTIONS + SURFACE_ACTIONS + STRUCTURE_ACTIONS:
         action["params"] = {**_EMPTY_PARAMS, **(action["params"] or {})}
+        if kind == "fit_prism" and (not action["params"]["surfaces"]
+                                    or action["params"]["by"] not in ("gable", "hip", "shed", "box")):
+            raise RejectedOutput('fit_prism requires params.surfaces and params.by "gable", "hip", "shed" or "box"')
         if kind in _TARGET_ACTIONS and not action["target"]:
             raise RejectedOutput(f"{kind} requires target")
     return action

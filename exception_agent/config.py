@@ -40,6 +40,10 @@ class RepairBudget:
     # The surfaces regime (valid.py; needs the building's DSM grid): "auto" = "follow-dsm" for a measured or
     # ground-truth DSM and "keep-type" for a predicted one; "off" = the loop never raises it.
     surfaces: str = "auto"
+    # What the loop refines after the failing sub-scores, where the building has a DSM grid (LIAO, 2026-12-15):
+    # "structure" = underfit faces, then shape consistency (structure.py); "surfaces" = the surfaces regime
+    # (valid surfaces in the DSM: build parts the mesh lacks, valid.py); "off" = neither.
+    refine: str = "structure"
 
 
 @dataclass(frozen=True)

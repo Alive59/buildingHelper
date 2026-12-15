@@ -150,9 +150,11 @@ def run(a: argparse.Namespace) -> Path:
     default = RepairBudget() if repair else Budget()
     steps, minutes = a.steps or default.max_steps, a.minutes or default.max_minutes
     budget = (RepairBudget(steps, minutes, max_rebuilds=default.max_rebuilds if a.rebuilds is None else a.rebuilds,
-                           roof_type=a.roof_type, surfaces=a.surfaces)
+                           roof_type=a.roof_type, surfaces=a.surfaces, refine=a.refine)
               if repair else Budget(steps, minutes))
     surfaces_settings = V.configure_from(a)
+    from . import structure as S
+    structure_settings = S.configure(split_gain=a.split_gain, shape_slack=a.shape_slack)
     info = {"started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cases": ids,
             "llm": a.llm, "model": a.model if a.llm == "openai" else a.llm,
             "base_url": a.base_url if a.llm == "openai" else None,
@@ -160,7 +162,8 @@ def run(a: argparse.Namespace) -> Path:
             "max_tokens": a.max_tokens, "budget": {"steps": budget.max_steps, "minutes": budget.max_minutes,
                                                     **({"rebuilds": budget.max_rebuilds, "roof_type": budget.roof_type,
                                                         "surfaces": budget.surfaces,
-                                                        "surfaces_settings": surfaces_settings} if repair else {})},
+                                                        "surfaces_settings": surfaces_settings, "refine": budget.refine,
+                                                        "structure_settings": structure_settings} if repair else {})},
             "loop": a.loop, "gt_reference": not a.no_gt, "kit": a.kit, "footprint": a.footprint,
             "start_meshes": str(a.start_meshes) if a.start_meshes else None,
             "max_faces": None if gate.thresholds.max_faces >= NO_FACE_LIMIT else gate.thresholds.max_faces, "dsm": "measured" if a.kit == "taito" else a.dsm, "scorer": a.scorer,
@@ -200,7 +203,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--out", type=Path, default=Path("runs/qwen12"))
     p.add_argument("--fresh", action="store_true", help="move an existing --out aside instead of stopping")
     p.add_argument("--llm", choices=["openai", "stub", "accept"], default="openai",
-                   help="accept = no model: every surfaces region is answered with what it offers (a yardstick)")
+                   help="accept = no model: every surfaces or underfit region is answered with what it offers and "
+                        "the shape region is dismissed (a yardstick)")
     p.add_argument("--stub-script", type=Path, help="stub LLM only: JSON {building_id: [actions]}")
     p.add_argument("--base-url", default="http://localhost:8000/v1")
     p.add_argument("--model", default=DEFAULT_MODEL, help="model name as the server serves it")
@@ -229,6 +233,14 @@ def parser() -> argparse.ArgumentParser:
                         "part on a level roof stays level when a level plane is valid too, a re-plane keeps the "
                         "roof type; auto = follow-dsm for a measured or ground-truth DSM, keep-type for a predicted "
                         "one; off = never raised")
+    p.add_argument("--refine", choices=["structure", "surfaces", "off"], default=RepairBudget.refine,
+                   help="repair loop, after the failing sub-scores (needs the DSM grid): structure = underfit faces "
+                        "(one face where the DSM has two surfaces), then shape consistency (the LLM names prisms, the "
+                        "harness fits them; default); surfaces = build the parts the DSM has and the mesh lacks; off")
+    p.add_argument("--split-gain", type=float, default=None,
+                   help="underfit regime: a split must lower the face's mean DSM distance by this, m (default 0.15)")
+    p.add_argument("--shape-slack", type=float, default=None,
+                   help="shape regime: a prism may raise the mean DSM distance over its area by this, m (default 0.15)")
     V.add_arguments(p)
     p.add_argument("--dsm-tolerance", type=float, default=0.0,
                    help="repair loop: height difference to the DSM that q_fitH leaves uncharged, metres")

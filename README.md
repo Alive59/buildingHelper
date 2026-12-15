@@ -162,7 +162,30 @@ for a queue). Per building:
    if it beats both the pipeline mesh and the current mesh (at most `max_rebuilds`, 2; `--rebuilds 0`
    stops with the current mesh instead), and only if no sub-score is below the pipeline mesh's or the
    current mesh's.
-8. Surfaces regime (`--surfaces`, needs the DSM grid the Taito importer writes): when every sub-score
+8. Refining the rough model (`--refine structure`, the default; needs the DSM grid the Taito importer
+   writes, and `--surfaces` not `off`): the pipeline gives a rough model and the loop fixes three kinds
+   of defect, in this order (`structure.py`). (1) Topology: the failing intrinsic BMQI regimes
+   (topology, walls, regularity) first. (2) Underfit faces: a roof face where the DSM has two surfaces.
+   The DSM is taken as 0.25 m cells, medians over 1.25 m (equipment and single trees drop out); the
+   distance is the mean |DSM - mesh roof| over the face. A face is offered a split when two planes along
+   one straight line (the fold where they meet, or a step along one of the building's two directions)
+   lower that distance by 0.15 m and to 60 % of what it was, each side at least 4 m2 and 1 m wide and
+   the new side 0.3 m off the face's plane; a face at most 3 m wide whose neighbours, extended until
+   they meet over it, fit it by the same margins is a rounded edge and is offered to them. The LLM sees
+   the face and the line in the mesh pictures, the DSM close-up and the roof image, and answers
+   `split_surface` or `dismiss`; kept when the distance falls by half of what was offered, no pass mark
+   is lost and the solid stays closed. (3) What other sub-scores still fail (geometry, position).
+   (4) Shape consistency: one region for the whole roof, with the roof image and a nadir view of the
+   mesh in the same window (each face in its own colour with its id). The LLM names the faces that
+   make one prism and its kind, `fit_prism` with `params.surfaces` and `params.by` gable / hip / shed
+   / box, or dismisses when every part is a consistent prism. The harness fits that prism to the DSM
+   over their area along the building's directions (one pitch, one straight ridge; hip over the
+   aligned rectangle around the area) and cuts the faces where its planes meet; kept unless the mean
+   distance over the area rises by more than 0.15 m (`--shape-slack`), a pass mark is lost or the
+   solid breaks. `--split-gain` sets the 0.15 m of the split. `--llm accept` builds every split and
+   dismisses the shape region. All numbers are my choice, not tuned on the 12 cases yet.
+   `--refine surfaces` runs the surfaces regime below instead; `--refine off` neither.
+9. Surfaces regime (`--refine surfaces`; `--surfaces`, needs the DSM grid the Taito importer writes): when every sub-score
    passes, the loop compares the roof with the DSM surface by surface (`valid.py`). A roof surface is
    valid when 80 % of the DSM cells at least 0.3 m inside its border lie within 0.15 m of its plane, at
    0.25 m and at the DSM's own pixel size. Two kinds of region are raised, worst first: a part the mesh
@@ -196,7 +219,7 @@ for a queue). Per building:
    plane only if that plane rises at least M over the surface).
    `calibrate` takes the same switches. The 0.8 m comes from the 12 Taito cases (noise parts reach
    0.79 m there, the wanted ones start at 0.81 m): check it on a new case set.
-9. The final mesh goes once to the gate (faces, watertight, manifold, BMQI vs GT). The LLM never sees
+10. The final mesh goes once to the gate (faces, watertight, manifold, BMQI vs GT). The LLM never sees
    the gate or any GT-based number; the result is in `outcome.json` under `final_gate`.
 
 ```bash
