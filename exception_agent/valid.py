@@ -59,7 +59,32 @@ SAME_SHARE = 0.005      # a remainder whose inlier share moves by less than this
 SAME_PLACE = 0.5        # an offer with this share of its area inside a dismissed place is the same place
 NOTE_M2 = 1.0           # a smaller overlap with a dismissed place is told to the LLM from this area on
 SIMPLIFY_M = 0.3        # the part's outline (0.25 m cells) is straightened by up to this
+# Primary structures only (LIAO, 2026-12-15: "noises are reconstructed into faces"; `configure` sets these):
+DENOISE_M = 0.0         # the finder: median of mesh minus DSM over a window this wide, and places lose what is
+                        # narrower than MIN_WIDTH_M (tails, bridges); 0 = the difference as it is
+PRIMARY_SHARE = 0.0     # a part covers at least this share of the roof area (and MIN_PART_M2)
+OUTLINE = "raw"         # "regular": a part's outline follows the building's two directions (a rectangle when
+                        # the part fills RECT_SHARE of one, else steps of LATTICE_M); "raw": the DSM cells' outline
+RECT_SHARE = 0.8
+LATTICE_M = 0.5
 MODES = ("keep-type", "follow-dsm")
+SETTINGS = {"min_area": "MIN_PART_M2", "min_width": "MIN_WIDTH_M", "min_share": "PRIMARY_SHARE",
+            "denoise": "DENOISE_M", "outline": "OUTLINE"}
+
+
+def configure(**settings) -> dict:
+    """Set what counts as a structure worth offering (keys of SETTINGS; None leaves a value as it
+    is) and return the values in force. Assessments made before are forgotten."""
+    for key, value in settings.items():
+        if key not in SETTINGS:
+            raise ValueError(f"unknown surfaces setting {key!r}; the settings are {', '.join(SETTINGS)}")
+        if value is None:
+            continue
+        if key == "outline" and value not in ("raw", "regular"):
+            raise ValueError("outline is 'raw' or 'regular'")
+        globals()[SETTINGS[key]] = value if key == "outline" else float(value)
+    _LAST.clear()
+    return {key: globals()[name] for key, name in SETTINGS.items()}
 
 
 def mode_for(building: dict, choice: str = "auto") -> str | None:
@@ -83,6 +108,31 @@ def _deps():
     except ImportError as e:
         raise ValidError("the validity test needs shapely and scipy") from e
     return shapely, ndimage
+
+
+def part_floor(frame) -> float:
+    """The smallest part offered on this building, m2."""
+    return max(MIN_PART_M2, PRIMARY_SHARE * frame.roof_m2)
+
+
+def median_of(d: np.ndarray, k: int) -> np.ndarray:
+    """Median of `d` over k x k cells, cells without a value left out; a cell without a value keeps none."""
+    h = k // 2
+    win = np.lib.stride_tricks.sliding_window_view(np.pad(d, h, constant_values=np.nan), (k, k))
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        out = np.nanmedian(win.reshape(*d.shape, k * k), axis=2)
+    return np.where(np.isfinite(d), out, np.nan)
+
+
+def opened(mask: np.ndarray, cell: float) -> np.ndarray:
+    """`mask` without what is narrower than MIN_WIDTH_M: tails, bridges, single cells."""
+    _, ndimage = _deps()
+    n = max(2, int(round(MIN_WIDTH_M / cell)))
+    c = (np.arange(n) - (n - 1) / 2.0) ** 2
+    disk = (c[:, None] + c[None, :]) <= (n / 2.0) ** 2 if n > 3 else np.ones((n, n), bool)
+    return ndimage.binary_opening(mask, structure=disk) & mask
 
 
 def robust_plane(x, y, z, rounds: int = 4) -> np.ndarray:
@@ -165,6 +215,15 @@ class Frame:
         self.Z = np.where(self.inside, h, np.nan)
         dist = shapely.distance(footprint.boundary, shapely.points(self.X, self.Y))
         self.edge = ~self.inside | (dist < EDGE_M)
+        self.roof_m2 = float(self.inside.sum()) * self.C ** 2
+        # the building's direction: the angle its outline edges share, modulo a right angle (length-weighted)
+        acc = 0j
+        for part in getattr(footprint, "geoms", [footprint]):
+            for ring in (part.exterior, *part.interiors):
+                q = np.asarray(ring.coords)[:, :2]
+                e = np.diff(q, axis=0)
+                acc += np.sum(np.hypot(e[:, 0], e[:, 1]) * np.exp(4j * np.arctan2(e[:, 1], e[:, 0])))
+        self.theta = float(np.angle(acc) / 4.0) if abs(acc) > 1e-9 else 0.0
         self.min_n05 = MIN_INNER * K * K // 2
 
     def up(self, g: np.ndarray) -> np.ndarray:
@@ -420,6 +479,8 @@ class Val:
                 return None
             big = comp == (1 + int(np.argmax(ndimage.sum(inl, comp, range(1, n + 1)))))
             big = ndimage.binary_opening(big, structure=eight) & big          # drop one-cell-wide threads
+            if DENOISE_M > 0:
+                big = opened(big, f.C)
             comp, n = ndimage.label(big, structure=four)
             if not n:
                 return None
@@ -429,7 +490,7 @@ class Val:
             best = (big, pl)
         big, pl = best
         width = (2.0 * float(ndimage.distance_transform_edt(np.pad(big, 1)).max()) - 1.0) * f.C
-        if big.sum() * f.C ** 2 < MIN_PART_M2 or width < MIN_WIDTH_M or pitch_of(pl) > MAX_PITCH_DEG:
+        if big.sum() * f.C ** 2 < part_floor(f) or width < MIN_WIDTH_M or pitch_of(pl) > MAX_PITCH_DEG:
             return None
         return big, pl
 
@@ -464,16 +525,21 @@ class Val:
         with np.errstate(invalid="ignore"):
             d = P[..., 0] * f.X + P[..., 1] * f.Y + P[..., 2] - f.Z          # mesh minus DSM
             cell_pitch = np.degrees(np.arctan(np.hypot(P[..., 0], P[..., 1])))
+        if DENOISE_M > 0:
+            d = median_of(d, max(3, int(round(DENOISE_M / f.C)) | 1))
+        floor = part_floor(f)
         regions = []
         for sign in (1, -1):
             with np.errstate(invalid="ignore"):
                 can = (L >= 0) & (sign * d > MIN_STEP_M)
+            if DENOISE_M > 0:
+                can = opened(can, f.C)
             comp, n = ndimage.label(can, structure=four)
             for c in range(1, n + 1):
                 m = comp == c
                 area = float(m.sum()) * f.C ** 2
                 width = (2.0 * float(ndimage.distance_transform_edt(np.pad(m, 1)).max()) - 1.0) * f.C
-                if area < MIN_PART_M2 or width < MIN_WIDTH_M:
+                if area < floor or width < MIN_WIDTH_M:
                     continue
                 g = m & ~f.edge if (m & ~f.edge).sum() >= 3 else m
                 pl = dsm_plane(f.X[g], f.Y[g], f.Z[g])
@@ -492,6 +558,26 @@ def _share_text(s: dict) -> str:
 def _share_pair(sh) -> str:
     vals = [v for v in sh or [] if v is not None]
     return f"{100 * min(vals):.0f} %" if vals else "none"
+
+
+def add_arguments(parser) -> None:
+    """The command-line switches of `configure`."""
+    parser.add_argument("--surfaces-denoise", type=float, metavar="M",
+                        help="surfaces regime: before the finder, the difference between mesh and DSM is replaced "
+                             "by its median over a window this wide, and a place loses what is narrower than the "
+                             "smallest width (tails, bridges); 0 = off")
+    parser.add_argument("--surfaces-min-area", type=float, metavar="M2", help="surfaces regime: smallest part offered")
+    parser.add_argument("--surfaces-min-width", type=float, metavar="M", help="surfaces regime: narrowest part offered")
+    parser.add_argument("--surfaces-min-share", type=float, metavar="SHARE",
+                        help="surfaces regime: a part covers at least this share of the roof area (0.01 = 1 %%)")
+    parser.add_argument("--surfaces-outline", choices=["raw", "regular"],
+                        help="surfaces regime: regular = part outlines follow the building's two directions (a "
+                             "rectangle where the part fills one); raw = the outline of the DSM cells")
+
+
+def configure_from(args) -> dict:
+    return configure(denoise=args.surfaces_denoise, min_area=args.surfaces_min_area, min_width=args.surfaces_min_width,
+                     min_share=args.surfaces_min_share, outline=args.surfaces_outline)
 
 
 # --- what the DSM proposes for one mesh ------------------------------------------------------------
@@ -527,23 +613,70 @@ def copy_map(rm: RoofMap) -> RoofMap:
     return RoofMap([Cell(c.id, c.polygon, c.plane, c.source) for c in rm.cells], rm.ground_z)
 
 
-def part_polygon(frame: Frame, roofmap: RoofMap, mask: np.ndarray, sids: list[str]):
-    """The plan area of a group of 0.25 m cells: their boxes joined, the staircase straightened,
-    kept to the surfaces the cells lie on. The largest piece."""
+def _from_corner(g):
+    """The polygon with its ring started at a true corner (or the simplifier cuts one off)."""
     shapely, _ = _deps()
-    poly = shapely.simplify(shapely.buffer(frame.poly_of(mask), 0.0), 0.0)          # corners only
-    rings = []
-    for g in shapely.get_parts(poly):
-        if g.geom_type != "Polygon":
-            continue
-        ring = np.asarray(g.exterior.coords)[:-1]
-        k = int(np.lexsort((ring[:, 1], ring[:, 0]))[0])        # start at a true corner, or the simplifier cuts one off
-        rings.append(shapely.Polygon(np.roll(ring, -k, axis=0), [np.asarray(r.coords) for r in g.interiors]))
-    poly = shapely.simplify(shapely.union_all(rings), SIMPLIFY_M, preserve_topology=True)
-    under = shapely.union_all([c.polygon for c in roofmap.cells if (c.source or c.id) in sids])
-    poly = shapely.intersection(shapely.make_valid(poly), under)
-    pieces = [g for g in shapely.get_parts(poly) if g.geom_type == "Polygon" and g.area > 1e-6]
+    ring = np.asarray(g.exterior.coords)[:-1]
+    k = int(np.lexsort((ring[:, 1], ring[:, 0]))[0])
+    return shapely.Polygon(np.roll(ring, -k, axis=0), [np.asarray(r.coords) for r in g.interiors])
+
+
+def _largest(poly):
+    shapely, _ = _deps()
+    pieces = [g for g in shapely.get_parts(shapely.make_valid(poly)) if g.geom_type == "Polygon" and g.area > 1e-6]
     return max(pieces, key=lambda g: g.area) if pieces else None
+
+
+def part_polygons(frame: Frame, roofmap: RoofMap, mask: np.ndarray, sids: list[str]) -> list:
+    """Plan areas to try for a group of 0.25 m cells, first choice first, each kept to the
+    surfaces the cells lie on (the largest piece).
+    OUTLINE "raw": the cells' boxes joined, the staircase straightened.
+    OUTLINE "regular": outlines along the building's two directions: the rectangle around the
+    cells when they fill RECT_SHARE of it, then the cells redrawn in steps of LATTICE_M."""
+    shapely, _ = _deps()
+    from shapely import affinity
+    cells = shapely.buffer(frame.poly_of(mask), 0.0)
+    under = shapely.union_all([c.polygon for c in roofmap.cells if (c.source or c.id) in sids])
+    shapes = []
+    if OUTLINE == "regular":
+        deg = math.degrees(frame.theta)
+        rot = affinity.rotate(cells, -deg, origin=(0.0, 0.0))
+        x0, y0, x1, y1 = rot.bounds
+        h = frame.C / 2                                     # the turned cells, sampled finer than they are
+        gx, gy = np.arange(x0 + h / 2, x1, h), np.arange(y0 + h / 2, y1, h)
+        X, Y = np.meshgrid(gx, gy)
+        M = shapely.contains_xy(rot, X, Y)
+        if M.any():
+            # a side of the rectangle stands where half of the part's depth is reached, not at its last cell
+            cols, rows = M.mean(axis=0), M.mean(axis=1)
+            cs, rs = np.nonzero(cols >= 0.5 * cols.max())[0], np.nonzero(rows >= 0.5 * rows.max())[0]
+            xa, xb, ya, yb = gx[cs[0]] - h / 2, gx[cs[-1]] + h / 2, gy[rs[0]] - h / 2, gy[rs[-1]] + h / 2
+            inner = M[rs[0]:rs[-1] + 1, cs[0]:cs[-1] + 1]
+            if inner.mean() >= RECT_SHARE and inner.sum() >= RECT_SHARE * M.sum():
+                shapes.append(shapely.box(xa, ya, xb, yb))
+            # the cells redrawn on a lattice that starts at that rectangle's corner
+            ex = xa + LATTICE_M * np.arange(math.floor((x0 - xa) / LATTICE_M), math.ceil((x1 - xa) / LATTICE_M) + 1)
+            ey = ya + LATTICE_M * np.arange(math.floor((y0 - ya) / LATTICE_M), math.ceil((y1 - ya) / LATTICE_M) + 1)
+            boxes = []
+            for i in range(len(ey) - 1):
+                for j in range(len(ex) - 1):
+                    sel = M[(gy >= ey[i]) & (gy < ey[i + 1])][:, (gx >= ex[j]) & (gx < ex[j + 1])]
+                    if sel.size and sel.mean() >= 0.5:
+                        boxes.append(shapely.box(ex[j], ey[i], ex[j + 1], ey[i + 1]))
+            big = _largest(shapely.simplify(shapely.union_all(boxes), 0.0)) if boxes else None
+            if big is not None:
+                shapes.append(shapely.simplify(_from_corner(big), SIMPLIFY_M, preserve_topology=True))
+        shapes = [affinity.rotate(g, deg, origin=(0.0, 0.0)) for g in shapes]
+    else:
+        rings = [_from_corner(g) for g in shapely.get_parts(shapely.simplify(cells, 0.0)) if g.geom_type == "Polygon"]
+        shapes.append(shapely.simplify(shapely.union_all(rings), SIMPLIFY_M, preserve_topology=True))
+    out = [_largest(shapely.intersection(shapely.make_valid(g), under)) for g in shapes]
+    return [g for g in out if g is not None]
+
+
+def part_polygon(frame: Frame, roofmap: RoofMap, mask: np.ndarray, sids: list[str]):
+    """The first choice of `part_polygons`, or None."""
+    return next(iter(part_polygons(frame, roofmap, mask, sids)), None)
 
 
 def cut_part(roofmap: RoofMap, polygon, plane, new_id: str = "new"):
@@ -570,10 +703,14 @@ def assess(roofmap: RoofMap, frame: Frame, mode: str = "keep-type") -> Assessmen
         if st is None or not st.get("plane_own"):
             return None, False
         pl = np.array(st["plane_own"])
-        poly = part_polygon(f, roofmap, mask, sids)
-        if poly is None:
-            return None, False
+        got = (None, False)
+        for poly in part_polygons(f, roofmap, mask, sids):      # the first outline that gives a part to offer
+            got = shaped(poly, pl, st, sids, region, core)
+            if got[0] is not None:
+                break
+        return got
 
+    def shaped(poly, pl, st, sids, region, core) -> tuple[Proposal | None, bool]:
         def judged(plane):
             try:
                 _, area = cut_part(roofmap, poly, plane)
@@ -608,6 +745,9 @@ def assess(roofmap: RoofMap, frame: Frame, mode: str = "keep-type") -> Assessmen
         if not options:
             return None, bool(v["new_valid"])
         first = next(iter(picked.values()))
+        if first["new"][0]["area"] < part_floor(f):
+            skip("part smaller than the smallest part offered, once cut")
+            return None, bool(v["new_valid"])
         return Proposal("part", sorted({o["sid"] for o in first["old"]}) or list(sids), options, first["new"][0],
                         (cx, cy, zin), region["step"] * first["new"][0]["area"], polygon=poly, sign=region["sign"],
                         step_m=region["step"], core=core, notes=notes, judged=picked), bool(v["new_valid"])
@@ -628,6 +768,9 @@ def assess(roofmap: RoofMap, frame: Frame, mode: str = "keep-type") -> Assessmen
         if row["valid"] is not False or not row.get("plane_own"):
             continue
         pl = np.array(row["plane_own"])
+        if DENOISE_M > 0 and row["area"] < MIN_PART_M2:
+            skip("surface smaller than the smallest part: not re-planed")
+            continue
         if mode == "keep-type" and (row["pitch"] < LEVEL_MESH_DEG) != (row["pitch_own"] < LEVEL_DEG):
             skip("re-plane that would change the roof type")
             continue

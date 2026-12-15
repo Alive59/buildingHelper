@@ -26,6 +26,7 @@ from .gate import SCORERS, make_gate
 from .harness import Harness
 from .import_cases import import_case
 from .llm import AcceptLLM, OpenAICompatLLM, StubLLM
+from . import valid as V
 
 DEFAULT_MODEL = "Qwen3.8-Flash-Next"
 
@@ -151,13 +152,15 @@ def run(a: argparse.Namespace) -> Path:
     budget = (RepairBudget(steps, minutes, max_rebuilds=default.max_rebuilds if a.rebuilds is None else a.rebuilds,
                            roof_type=a.roof_type, surfaces=a.surfaces)
               if repair else Budget(steps, minutes))
+    surfaces_settings = V.configure_from(a)
     info = {"started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cases": ids,
             "llm": a.llm, "model": a.model if a.llm == "openai" else a.llm,
             "base_url": a.base_url if a.llm == "openai" else None,
             "json_mode": a.json_mode, "vision": not a.no_vision, "extra_body": a.extra_body,
             "max_tokens": a.max_tokens, "budget": {"steps": budget.max_steps, "minutes": budget.max_minutes,
                                                     **({"rebuilds": budget.max_rebuilds, "roof_type": budget.roof_type,
-                                                        "surfaces": budget.surfaces} if repair else {})},
+                                                        "surfaces": budget.surfaces,
+                                                        "surfaces_settings": surfaces_settings} if repair else {})},
             "loop": a.loop, "gt_reference": not a.no_gt, "kit": a.kit, "footprint": a.footprint,
             "start_meshes": str(a.start_meshes) if a.start_meshes else None,
             "max_faces": None if gate.thresholds.max_faces >= NO_FACE_LIMIT else gate.thresholds.max_faces, "dsm": "measured" if a.kit == "taito" else a.dsm, "scorer": a.scorer,
@@ -226,6 +229,7 @@ def parser() -> argparse.ArgumentParser:
                         "part on a level roof stays level when a level plane is valid too, a re-plane keeps the "
                         "roof type; auto = follow-dsm for a measured or ground-truth DSM, keep-type for a predicted "
                         "one; off = never raised")
+    V.add_arguments(p)
     p.add_argument("--dsm-tolerance", type=float, default=0.0,
                    help="repair loop: height difference to the DSM that q_fitH leaves uncharged, metres")
     p.add_argument("--dsm-offset", choices=["fit", "none"], default="fit",

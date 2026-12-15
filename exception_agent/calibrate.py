@@ -166,7 +166,10 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--pass-mark", type=float, help="pass mark of the GT-free sub-scores (default 0.8)")
     p.add_argument("--no-gate", action="store_true", help="skip BMQI against the GT")
     p.add_argument("--json", type=Path, help="also write the rows as JSON")
+    from . import valid as V
+    V.add_arguments(p)
     a = p.parse_args(argv)
+    settings = V.configure_from(a)
     gate = make_gate("bmqi", max_faces=a.max_faces, intrinsic_min=a.pass_mark) if not a.no_gate else None
     th = gate.thresholds if gate else GateThresholds()
     if gate is None and a.max_faces is not None:
@@ -192,6 +195,7 @@ def main(argv: list[str] | None = None) -> None:
               "is another surface. parts / replanes = regions the surfaces regime would offer on the pipeline mesh, "
               "following the DSM and keeping the roof type.\n")
         print(md_table(valid, VALID_COLS + (["error"] if any("error" in r for r in valid) else []), 60))
+        print("\nSurfaces settings: " + ", ".join(f"{k} {v}" for k, v in settings.items()))
     if a.json:
         a.json.write_text(json.dumps({"scores": rows, "shape": shape, "valid": valid}, indent=1))
 

@@ -305,3 +305,81 @@ def test_a_part_at_a_wall_is_said_to_lie_inside_the_building(tmp_path):
     prompt = steps[0]["prompt"][1]["content"]
     assert "lies inside the building and runs along the building outline for 6.1 m" in prompt
     assert "Its centre is 3.6 m above the ground" in prompt
+
+
+# --- primary structures only (LIAO, 2026-12-15: "noises are reconstructed into faces") -------------
+
+@pytest.fixture
+def settings():
+    before = V.configure()
+    yield V.configure
+    V.configure(**before)
+
+
+def turned(deg=25.0):
+    """A level roof at 5 m on a 20 x 12 m building turned by `deg`, with a terrace (18 m2) at a wall,
+    a penthouse (8.8 m2), a round tank (5.3 m2) with a pipe run 0.5 m wide and a box of 2.6 m2 on it."""
+    a = np.radians(deg)
+    rot = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
+    fp = (np.array(FP, float) @ rot.T).tolist()
+    (x0, y0), (x1, y1) = np.min(fp, axis=0) - 1.0, np.max(fp, axis=0) + 1.0
+    nx, ny = int((x1 - x0) / PX) // 5 * 5, int((y1 - y0) / PX) // 5 * 5
+    xn, yn = np.meshgrid(x0 + PX / 2 + np.arange(nx) * PX, y0 + PX / 2 + np.arange(ny) * PX)
+    u, v = xn * np.cos(a) + yn * np.sin(a), -xn * np.sin(a) + yn * np.cos(a)
+    z = np.where((u > 0) & (u < 20) & (v > 0) & (v < 12), 5.0, 0.0)
+    z = np.where((u > 3) & (u < 9) & (v > 0) & (v < 3), 3.6, z)
+    z = np.where((u > 15) & (u < 19) & (v > 9) & (v < 11.2), 5.7, z)
+    z = np.where(np.hypot(u - 6, v - 8) < 1.3, 5.8, z)
+    z = np.where((u > 7) & (u < 11) & (np.abs(v - 8) < 0.25), 5.8, z)
+    z = np.where((u > 12) & (u < 13.6) & (v > 6) & (v < 7.6), 5.9, z)
+    z = z + np.random.default_rng(0).normal(0, 0.03, z.shape)
+    flat = build({"parts": [{"name": "a", "footprint": None, "eave_height": 5.0, "roof": {
+        "type": "flat", "rise": 0.0, "ridge_axis": None, "upslope_azimuth_deg": None}}]}, fp, 0.0)
+    return V.Frame(z, PX, float(x0), float(y0), shapely.Polygon(fp)), roofmap(flat)
+
+
+def corners(p):
+    return len(p.polygon.exterior.coords) - 1
+
+
+def test_the_settings_are_set_by_name_and_an_unknown_one_is_refused(settings):
+    assert settings()["denoise"] == 0.0 and settings()["outline"] == "raw"
+    got = settings(denoise=1.25, min_area=6, min_share=0.02, outline="regular")
+    assert got == {"min_area": 6.0, "min_width": 0.75, "min_share": 0.02, "denoise": 1.25, "outline": "regular"}
+    assert V.MIN_PART_M2 == 6.0 and settings(min_area=None)["min_area"] == 6.0
+    with pytest.raises(ValueError):
+        settings(outline="round")
+    with pytest.raises(ValueError):
+        settings(smooth=1)
+
+
+def test_the_frame_knows_the_direction_of_its_building():
+    f, _ = turned(25.0)
+    assert np.degrees(f.theta) == pytest.approx(25.0, abs=0.1) and f.roof_m2 == pytest.approx(240.0, abs=2.0)
+
+
+def test_regular_outlines_are_rectangles_along_the_building_and_denoising_drops_the_pipe_run(settings):
+    f, rm = turned()
+    raw = V.assess(rm, f, "follow-dsm").proposals
+    assert len(raw) == 4 and max(corners(p) for p in raw) > 6          # staircases, the tank with its pipe run
+    settings(denoise=1.25, outline="regular")
+    reg = V.assess(rm, f, "follow-dsm").proposals
+    terrace, penthouse = reg[0], reg[1]
+    assert corners(terrace) == 4 and terrace.stats["area"] == pytest.approx(18.0, abs=1.0) and terrace.sign == "below"
+    assert corners(penthouse) == 4 and penthouse.stats["area"] == pytest.approx(8.8, abs=1.1)
+    side = np.asarray(terrace.polygon.exterior.coords)
+    angles = np.degrees(np.arctan2(*np.diff(side, axis=0).T[::-1])) % 90
+    assert np.allclose((angles - 25.0 + 45) % 90 - 45, 0.0, atol=0.5)       # every side along the building
+    tank = next(p for p in reg if abs(p.stats["area"] - 5.3) < 1.5 and p is not penthouse)
+    assert tank.polygon.bounds[2] - tank.polygon.bounds[0] < 4.5      # without the 4 m pipe run
+
+
+def test_only_primary_structures_are_offered_when_the_floor_is_raised(settings):
+    f, rm = turned()
+    settings(denoise=1.75, min_area=6, min_width=1.5, min_share=0.02, outline="regular")
+    assert V.part_floor(f) == pytest.approx(6.0)
+    a = V.assess(rm, f, "follow-dsm")
+    assert [round(p.stats["area"]) for p in a.proposals] in ([17, 7], [17, 8], [18, 8], [17, 9], [18, 9])
+    settings(min_share=0.05)                                         # 5 % of 240 m2 = 12 m2: the terrace only
+    assert V.part_floor(f) == pytest.approx(12.0, abs=0.2)
+    assert len(V.assess(rm, f, "follow-dsm").proposals) == 1
