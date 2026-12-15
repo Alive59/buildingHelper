@@ -63,13 +63,16 @@ SIMPLIFY_M = 0.3        # the part's outline (0.25 m cells) is straightened by u
 DENOISE_M = 0.0         # the finder: median of mesh minus DSM over a window this wide, and places lose what is
                         # narrower than MIN_WIDTH_M (tails, bridges); 0 = the difference as it is
 PRIMARY_SHARE = 0.0     # a part covers at least this share of the roof area (and MIN_PART_M2)
-OUTLINE = "raw"         # "regular": a part's outline follows the building's two directions (a rectangle when
-                        # the part fills RECT_SHARE of one, else steps of LATTICE_M); "raw": the DSM cells' outline
+PRIMARY_STEP_M = 0.0    # ... and stands this far off the mesh (median over the place); MIN_STEP_M still finds it
+OUTLINE = "raw"         # "raw": the DSM cells' outline. "regular": along the building's two directions, a
+                        # rectangle when the part fills RECT_SHARE of one, else steps of LATTICE_M.
+                        # "rectangle": that rectangle, else the largest rectangle that fits inside the place
+OUTLINES = ("raw", "regular", "rectangle")
 RECT_SHARE = 0.8
 LATTICE_M = 0.5
 MODES = ("keep-type", "follow-dsm")
 SETTINGS = {"min_area": "MIN_PART_M2", "min_width": "MIN_WIDTH_M", "min_share": "PRIMARY_SHARE",
-            "denoise": "DENOISE_M", "outline": "OUTLINE"}
+            "min_step": "PRIMARY_STEP_M", "denoise": "DENOISE_M", "outline": "OUTLINE"}
 
 
 def configure(**settings) -> dict:
@@ -80,8 +83,8 @@ def configure(**settings) -> dict:
             raise ValueError(f"unknown surfaces setting {key!r}; the settings are {', '.join(SETTINGS)}")
         if value is None:
             continue
-        if key == "outline" and value not in ("raw", "regular"):
-            raise ValueError("outline is 'raw' or 'regular'")
+        if key == "outline" and value not in OUTLINES:
+            raise ValueError("outline is one of " + ", ".join(OUTLINES))
         globals()[SETTINGS[key]] = value if key == "outline" else float(value)
     _LAST.clear()
     return {key: globals()[name] for key, name in SETTINGS.items()}
@@ -108,6 +111,23 @@ def _deps():
     except ImportError as e:
         raise ValidError("the validity test needs shapely and scipy") from e
     return shapely, ndimage
+
+
+def largest_rectangle(mask: np.ndarray) -> tuple[int, int, int, int]:
+    """The largest rectangle of set cells: rows r0 to r1, columns c0 to c1 (ends excluded)."""
+    best, box = 0, (0, 0, 0, 0)
+    heights = [0] * mask.shape[1]
+    for r, row in enumerate(mask.tolist()):
+        heights = [hh + 1 if on else 0 for hh, on in zip(heights, row)]
+        stack: list[tuple[int, int]] = []
+        for c, hc in enumerate(heights + [0]):
+            start = c
+            while stack and stack[-1][1] >= hc:
+                start, hh = stack.pop()
+                if hh * (c - start) > best:
+                    best, box = hh * (c - start), (r - hh + 1, r + 1, start, c)
+            stack.append((start, hc))
+    return box
 
 
 def part_floor(frame) -> float:
@@ -539,7 +559,7 @@ class Val:
                 m = comp == c
                 area = float(m.sum()) * f.C ** 2
                 width = (2.0 * float(ndimage.distance_transform_edt(np.pad(m, 1)).max()) - 1.0) * f.C
-                if area < floor or width < MIN_WIDTH_M:
+                if area < floor or width < MIN_WIDTH_M or float(np.median(np.abs(d[m]))) < PRIMARY_STEP_M:
                     continue
                 g = m & ~f.edge if (m & ~f.edge).sum() >= 3 else m
                 pl = dsm_plane(f.X[g], f.Y[g], f.Z[g])
@@ -570,14 +590,17 @@ def add_arguments(parser) -> None:
     parser.add_argument("--surfaces-min-width", type=float, metavar="M", help="surfaces regime: narrowest part offered")
     parser.add_argument("--surfaces-min-share", type=float, metavar="SHARE",
                         help="surfaces regime: a part covers at least this share of the roof area (0.01 = 1 %%)")
-    parser.add_argument("--surfaces-outline", choices=["raw", "regular"],
-                        help="surfaces regime: regular = part outlines follow the building's two directions (a "
-                             "rectangle where the part fills one); raw = the outline of the DSM cells")
+    parser.add_argument("--surfaces-min-step", type=float, metavar="M",
+                        help="surfaces regime: a part stands at least this far off the mesh (median over the place)")
+    parser.add_argument("--surfaces-outline", choices=list(OUTLINES),
+                        help="surfaces regime: raw = the outline of the DSM cells; regular = outlines along the "
+                             "building's two directions (a rectangle where the part fills one, else 0.5 m steps); "
+                             "rectangle = that rectangle, else the largest rectangle that fits inside the place")
 
 
 def configure_from(args) -> dict:
     return configure(denoise=args.surfaces_denoise, min_area=args.surfaces_min_area, min_width=args.surfaces_min_width,
-                     min_share=args.surfaces_min_share, outline=args.surfaces_outline)
+                     min_share=args.surfaces_min_share, min_step=args.surfaces_min_step, outline=args.surfaces_outline)
 
 
 # --- what the DSM proposes for one mesh ------------------------------------------------------------
@@ -632,13 +655,14 @@ def part_polygons(frame: Frame, roofmap: RoofMap, mask: np.ndarray, sids: list[s
     surfaces the cells lie on (the largest piece).
     OUTLINE "raw": the cells' boxes joined, the staircase straightened.
     OUTLINE "regular": outlines along the building's two directions: the rectangle around the
-    cells when they fill RECT_SHARE of it, then the cells redrawn in steps of LATTICE_M."""
+    cells when they fill RECT_SHARE of it, then the cells redrawn in steps of LATTICE_M.
+    OUTLINE "rectangle": that rectangle, then the largest rectangle that fits inside the cells."""
     shapely, _ = _deps()
     from shapely import affinity
     cells = shapely.buffer(frame.poly_of(mask), 0.0)
     under = shapely.union_all([c.polygon for c in roofmap.cells if (c.source or c.id) in sids])
     shapes = []
-    if OUTLINE == "regular":
+    if OUTLINE != "raw":
         deg = math.degrees(frame.theta)
         rot = affinity.rotate(cells, -deg, origin=(0.0, 0.0))
         x0, y0, x1, y1 = rot.bounds
@@ -654,6 +678,12 @@ def part_polygons(frame: Frame, roofmap: RoofMap, mask: np.ndarray, sids: list[s
             inner = M[rs[0]:rs[-1] + 1, cs[0]:cs[-1] + 1]
             if inner.mean() >= RECT_SHARE and inner.sum() >= RECT_SHARE * M.sum():
                 shapes.append(shapely.box(xa, ya, xb, yb))
+            if OUTLINE == "rectangle":
+                _, ndimage = _deps()
+                r0, r1, c0, c1 = largest_rectangle(ndimage.binary_closing(np.pad(M, 1), np.ones((3, 3), bool))[1:-1, 1:-1] | M)
+                if r1 > r0:
+                    shapes.append(shapely.box(gx[c0] - h / 2, gy[r0] - h / 2, gx[c1 - 1] + h / 2, gy[r1 - 1] + h / 2))
+        if M.any() and OUTLINE == "regular":
             # the cells redrawn on a lattice that starts at that rectangle's corner
             ex = xa + LATTICE_M * np.arange(math.floor((x0 - xa) / LATTICE_M), math.ceil((x1 - xa) / LATTICE_M) + 1)
             ey = ya + LATTICE_M * np.arange(math.floor((y0 - ya) / LATTICE_M), math.ceil((y1 - ya) / LATTICE_M) + 1)

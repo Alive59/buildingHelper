@@ -187,9 +187,11 @@ for a queue). Per building:
    What counts as a structure worth offering is set by `--surfaces-denoise M` (the difference between
    mesh and DSM is replaced by its median over a window M wide before the finder, and a place loses
    tails and bridges narrower than the smallest width), `--surfaces-min-area`, `--surfaces-min-width`,
-   `--surfaces-min-share` (a part covers at least this share of the roof) and `--surfaces-outline
-   regular` (part outlines follow the building's two directions: a rectangle where the part fills
-   one, else steps of 0.5 m). `calibrate` takes the same switches.
+   `--surfaces-min-share` (a part covers at least this share of the roof), `--surfaces-min-step` (a
+   part stands at least this far off the mesh) and `--surfaces-outline` (`regular`: part outlines
+   follow the building's two directions, a rectangle where the part fills one, else steps of 0.5 m;
+   `rectangle`: that rectangle, else the largest rectangle that fits inside the place).
+   `calibrate` takes the same switches.
 9. The final mesh goes once to the gate (faces, watertight, manifold, BMQI vs GT). The LLM never sees
    the gate or any GT-based number; the result is in `outcome.json` under `final_gate`.
 

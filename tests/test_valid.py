@@ -345,7 +345,8 @@ def corners(p):
 def test_the_settings_are_set_by_name_and_an_unknown_one_is_refused(settings):
     assert settings()["denoise"] == 0.0 and settings()["outline"] == "raw"
     got = settings(denoise=1.25, min_area=6, min_share=0.02, outline="regular")
-    assert got == {"min_area": 6.0, "min_width": 0.75, "min_share": 0.02, "denoise": 1.25, "outline": "regular"}
+    assert got == {"min_area": 6.0, "min_width": 0.75, "min_share": 0.02, "min_step": 0.0, "denoise": 1.25,
+                   "outline": "regular"}
     assert V.MIN_PART_M2 == 6.0 and settings(min_area=None)["min_area"] == 6.0
     with pytest.raises(ValueError):
         settings(outline="round")
@@ -383,3 +384,22 @@ def test_only_primary_structures_are_offered_when_the_floor_is_raised(settings):
     settings(min_share=0.05)                                         # 5 % of 240 m2 = 12 m2: the terrace only
     assert V.part_floor(f) == pytest.approx(12.0, abs=0.2)
     assert len(V.assess(rm, f, "follow-dsm").proposals) == 1
+
+
+def test_the_largest_rectangle_of_a_mask():
+    m = np.zeros((6, 8), bool)
+    m[1:5, 1:4] = True          # 4 x 3
+    m[2:4, 1:8] = True          # 2 x 7, crossing it
+    assert V.largest_rectangle(m) == (2, 4, 1, 8)
+    assert V.largest_rectangle(np.zeros((3, 3), bool)) == (0, 0, 0, 0)
+
+
+def test_rectangle_outlines_give_every_part_four_corners_and_the_step_floor_drops_low_ones(settings):
+    f, rm = turned()
+    settings(denoise=1.25, min_area=4, min_width=1.0, outline="rectangle")
+    parts = V.assess(rm, f, "follow-dsm").proposals
+    assert len(parts) == 3 and all(corners(p) == 4 for p in parts)       # terrace, penthouse, the tank as a box
+    assert sorted(round(p.step_m, 1) for p in parts) == [0.7, 0.8, 1.4]
+    settings(min_step=0.75)                                              # the penthouse stands 0.7 m off the roof
+    parts = V.assess(rm, f, "follow-dsm").proposals
+    assert sorted(round(p.step_m, 1) for p in parts) == [0.8, 1.4]
