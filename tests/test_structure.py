@@ -119,7 +119,7 @@ def test_a_gable_is_fitted_with_one_pitch_and_one_straight_ridge():
     assert mesh.top_z_at(10, 6) == pytest.approx(5 + 6 * T25, abs=0.05) and not sum(structure_defects(mesh).values())
     assert S.fit_prism(lopsided(), f, ["R1", "R2"], "box").after_m > 0.5      # a box does not fit a gable
     assert S.why_not(p.before_m, p.after_m, "fit_prism") is None
-    assert "worse" in S.why_not(0.10, 0.40, "fit_prism")
+    assert "worse" in S.why_not(0.10, 0.40, "fit_prism") and "worse" in S.why_not(0.10, 0.17, "fit_prism")
 
 
 def test_a_hip_has_four_faces_of_one_pitch():
@@ -128,6 +128,13 @@ def test_a_hip_has_four_faces_of_one_pitch():
     assert len(p.pieces) == 4 and p.after_m < 0.05
     assert p.fitted["pitch"] == pytest.approx(25, abs=0.5) and p.fitted["ridge_deg"] == pytest.approx(90.0)
     assert not sum(structure_defects(p.roofmap.to_mesh()).values())
+
+
+def test_a_gable_on_a_level_roof_is_refused_as_a_box():
+    level = lambda x, y: np.where(inside(x, y), 6.0, 0.0)
+    with pytest.raises(ValueError, match="level"):
+        S.fit_prism(lopsided(), frame(level), ["R1", "R2"], "gable")
+    assert S.fit_prism(lopsided(), frame(level), ["R1", "R2"], "box").after_m < 0.05
 
 
 def test_a_prism_needs_one_connected_area_of_known_faces():

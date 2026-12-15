@@ -181,7 +181,7 @@ for a queue). Per building:
    / box, or dismisses when every part is a consistent prism. The harness fits that prism to the DSM
    over their area along the building's directions (one pitch, one straight ridge; hip over the
    aligned rectangle around the area) and cuts the faces where its planes meet; kept unless the mean
-   distance over the area rises by more than 0.15 m (`--shape-slack`), a pass mark is lost or the
+   distance over the area rises by more than 0.05 m (`--shape-slack`; a gable, hip or shed flatter than 5 deg is refused as a box), a pass mark is lost or the
    solid breaks. `--split-gain` sets the 0.15 m of the split. `--llm accept` builds every split and
    dismisses the shape region. All numbers are my choice, not tuned on the 12 cases yet.
    `--refine surfaces` runs the surfaces regime below instead; `--refine off` neither.

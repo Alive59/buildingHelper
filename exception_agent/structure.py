@@ -52,7 +52,9 @@ SIDE_SHARE = 0.85       # the line puts this share of the DSM cells on the side 
 ROUND_WIDTH_M = 3.0     # a rounded edge is a face at most this wide
 MAX_PITCH_DEG = 50.0
 KEEP_GAIN = 0.5         # the built split must reach this share of the gain offered
-SHAPE_SLACK_M = 0.15    # a prism may raise the mean distance over its area by this much
+SHAPE_SLACK_M = 0.05    # a prism may raise the mean distance over its area by this much (0.15 m kept prisms that
+                        # lost on the 12 Taito cases: case07 shed / gable, case09 gables, case03 shed)
+LEVEL_PRISM_DEG = 5.0   # a gable, hip or shed fitted flatter than this is a box: refused as that kind
 PRISMS = ("gable", "hip", "shed", "box")
 RANSAC_TRIES = 300
 SETTINGS = {"split_gain": "SPLIT_GAIN_M", "split_ratio": "SPLIT_RATIO", "part_off": "PART_OFF_M",
@@ -609,6 +611,9 @@ def fit_prism(rm: RoofMap, frame: V.Frame, sids: list[str], kind: str) -> PrismF
     if got is None:
         raise ValueError(f"no {kind} fits the DSM over these surfaces (its pitch would not be positive)")
     planes, fitted = got
+    if kind != "box" and fitted.get("pitch", 90.0) < LEVEL_PRISM_DEG:
+        raise ValueError(f"the DSM over these faces is level (a {kind} would have a pitch of {fitted['pitch']:.1f} deg): "
+                         "that is a box, not a " + kind)
     pieces = _envelope(area, planes)
     # a sliver piece of the envelope (under 0.05 m2) goes to the piece it touches most
     big = [[q, pl] for q, pl in pieces if q.area >= 0.05]

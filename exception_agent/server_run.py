@@ -240,7 +240,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--split-gain", type=float, default=None,
                    help="underfit regime: a split must lower the face's mean DSM distance by this, m (default 0.15)")
     p.add_argument("--shape-slack", type=float, default=None,
-                   help="shape regime: a prism may raise the mean DSM distance over its area by this, m (default 0.15)")
+                   help="shape regime: a prism may raise the mean DSM distance over its area by this, m (default 0.05)")
     V.add_arguments(p)
     p.add_argument("--dsm-tolerance", type=float, default=0.0,
                    help="repair loop: height difference to the DSM that q_fitH leaves uncharged, metres")
