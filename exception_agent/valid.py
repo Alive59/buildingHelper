@@ -66,6 +66,8 @@ DENOISE_M = 1.25        # the finder: median of mesh minus DSM over a window thi
                         # narrower than MIN_WIDTH_M (tails, bridges); 0 = the difference as it is
 PRIMARY_SHARE = 0.0     # a part covers at least this share of the roof area (and MIN_PART_M2)
 PRIMARY_STEP_M = 0.8    # ... and stands this far off the mesh (median over the place); MIN_STEP_M still finds it
+LEVEL_RISE_M = 0.0      # a surface that is level in the mesh takes a tilted DSM plane only if that plane rises
+                        # this much over the surface; 0 = every valid tilt (as the DSM has it)
 OUTLINE = "rectangle"   # "raw": the DSM cells' outline. "regular": along the building's two directions, a
                         # rectangle when the part fills RECT_SHARE of one, else steps of LATTICE_M.
                         # "rectangle": that rectangle, else the largest rectangle that fits inside the place
@@ -74,14 +76,14 @@ RECT_SHARE = 0.8
 LATTICE_M = 0.5
 MODES = ("keep-type", "follow-dsm")
 SETTINGS = {"min_area": "MIN_PART_M2", "min_width": "MIN_WIDTH_M", "min_share": "PRIMARY_SHARE",
-            "min_step": "PRIMARY_STEP_M", "denoise": "DENOISE_M", "outline": "OUTLINE"}
+            "min_step": "PRIMARY_STEP_M", "min_rise": "LEVEL_RISE_M", "denoise": "DENOISE_M", "outline": "OUTLINE"}
 
 
 # `--surfaces-detail`: "primary" = the values above; "fine" = every valid part of 2 m2 with the DSM cells' outline
-DETAIL = {"primary": {"min_area": 4.0, "min_width": 1.0, "min_share": 0.0, "min_step": 0.8, "denoise": 1.25,
-                      "outline": "rectangle"},
-          "fine": {"min_area": 2.0, "min_width": 0.75, "min_share": 0.0, "min_step": 0.0, "denoise": 0.0,
-                   "outline": "raw"}}
+DETAIL = {"primary": {"min_area": 4.0, "min_width": 1.0, "min_share": 0.0, "min_step": 0.8, "min_rise": 0.0,
+                      "denoise": 1.25, "outline": "rectangle"},
+          "fine": {"min_area": 2.0, "min_width": 0.75, "min_share": 0.0, "min_step": 0.0, "min_rise": 0.0,
+                   "denoise": 0.0, "outline": "raw"}}
 
 
 def configure(**settings) -> dict:
@@ -606,6 +608,9 @@ def add_arguments(parser) -> None:
                         help="surfaces regime: a part covers at least this share of the roof area (0.01 = 1 %%)")
     parser.add_argument("--surfaces-min-step", type=float, metavar="M",
                         help="surfaces regime: a part stands at least this far off the mesh (median over the place)")
+    parser.add_argument("--surfaces-min-rise", type=float, metavar="M",
+                        help="surfaces regime: a surface that is level in the mesh takes a tilted DSM plane only "
+                             "if that plane rises at least this much over the surface (0 = every valid tilt)")
     parser.add_argument("--surfaces-outline", choices=list(OUTLINES),
                         help="surfaces regime: raw = the outline of the DSM cells; regular = outlines along the "
                              "building's two directions (a rectangle where the part fills one, else 0.5 m steps); "
@@ -615,7 +620,7 @@ def add_arguments(parser) -> None:
 def configure_from(args) -> dict:
     configure(**DETAIL[args.surfaces_detail])
     return configure(denoise=args.surfaces_denoise, min_area=args.surfaces_min_area, min_width=args.surfaces_min_width,
-                     min_share=args.surfaces_min_share, min_step=args.surfaces_min_step, outline=args.surfaces_outline)
+                     min_share=args.surfaces_min_share, min_step=args.surfaces_min_step, min_rise=args.surfaces_min_rise, outline=args.surfaces_outline)
 
 
 # --- what the DSM proposes for one mesh ------------------------------------------------------------
@@ -816,6 +821,12 @@ def assess(roofmap: RoofMap, frame: Frame, mode: str = "keep-type") -> Assessmen
         if DENOISE_M > 0 and row["area"] < MIN_PART_M2:
             skip("surface smaller than the smallest part: not re-planed")
             continue
+        if LEVEL_RISE_M > 0 and row["pitch"] < LEVEL_MESH_DEG and not is_level(pl):
+            under = val.L == val.names.index(row["sid"])
+            rise = float(np.ptp(pl[0] * f.X[under] + pl[1] * f.Y[under])) if under.any() else 0.0
+            if rise < LEVEL_RISE_M:
+                skip(f"level surface whose DSM plane rises less than {LEVEL_RISE_M:g} m over it: left level")
+                continue
         if mode == "keep-type" and (row["pitch"] < LEVEL_MESH_DEG) != (row["pitch_own"] < LEVEL_DEG):
             skip("re-plane that would change the roof type")
             continue

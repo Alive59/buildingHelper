@@ -356,8 +356,8 @@ def corners(p):
 def test_the_settings_are_set_by_name_and_an_unknown_one_is_refused(settings):
     assert settings()["denoise"] == 0.0 and settings()["outline"] == "raw"
     got = settings(denoise=1.25, min_area=6, min_share=0.02, outline="regular")
-    assert got == {"min_area": 6.0, "min_width": 0.75, "min_share": 0.02, "min_step": 0.0, "denoise": 1.25,
-                   "outline": "regular"}
+    assert got == {"min_area": 6.0, "min_width": 0.75, "min_share": 0.02, "min_step": 0.0, "min_rise": 0.0,
+                   "denoise": 1.25, "outline": "regular"}
     assert V.MIN_PART_M2 == 6.0 and settings(min_area=None)["min_area"] == 6.0
     with pytest.raises(ValueError):
         settings(outline="round")
@@ -429,3 +429,19 @@ def test_primary_structures_are_the_default_and_fine_detail_is_a_choice(tmp_path
     parts = V.assess(rm, f, "follow-dsm").proposals
     assert parts and all(corners(p) == 4 and p.step_m >= 0.8 and p.stats["area"] >= 4.0 for p in parts)
     assert parts[0].sign == "below" and parts[0].stats["area"] == pytest.approx(18.0, abs=1.0)     # the terrace
+
+
+def test_a_level_surface_takes_a_slight_tilt_only_above_the_rise_floor(settings):
+    """A level roof 10 m long whose DSM is tilted 5.1 deg rises 0.9 m: followed as it is, left level under a 1 m floor."""
+    tilt = lambda x, y: np.where((x > 0) & (x < 20) & (y > 0) & (y < 12), np.where(x > 10, 6.0 + (x - 15) * 0.09, 5.0), 0.0)
+    mesh = stepped(6.0)
+    a = V.assess(roofmap(mesh), frame(tilt), "follow-dsm")
+    (p,) = [q for q in a.proposals if q.kind == "replane"]
+    rise = 10 * np.tan(np.radians(V.pitch_of(p.options["plane"])))
+    assert list(p.options) == ["plane"] and rise == pytest.approx(0.9, abs=0.05)
+    settings(min_rise=1.0)
+    a = V.assess(roofmap(mesh), frame(tilt), "follow-dsm")
+    assert not [q for q in a.proposals if q.kind == "replane"]
+    assert a.skipped.get("level surface whose DSM plane rises less than 1 m over it: left level") == 1
+    settings(min_rise=0.5)
+    assert [q.kind for q in V.assess(roofmap(mesh), frame(tilt), "follow-dsm").proposals if q.kind == "replane"]

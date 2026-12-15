@@ -191,7 +191,9 @@ for a queue). Per building:
    around the place where it fills one, else the largest rectangle that fits inside it).
    `--surfaces-detail fine` offers every valid part of 2 m2 with the outline of its DSM cells.
    Single values: `--surfaces-denoise`, `--surfaces-min-area`, `--surfaces-min-width`,
-   `--surfaces-min-share`, `--surfaces-min-step`, `--surfaces-outline raw|regular|rectangle`.
+   `--surfaces-min-share`, `--surfaces-min-step`, `--surfaces-outline raw|regular|rectangle`, and
+   `--surfaces-min-rise M` (off by default: a surface that is level in the mesh takes a tilted DSM
+   plane only if that plane rises at least M over the surface).
    `calibrate` takes the same switches. The 0.8 m comes from the 12 Taito cases (noise parts reach
    0.79 m there, the wanted ones start at 0.81 m): check it on a new case set.
 9. The final mesh goes once to the gate (faces, watertight, manifold, BMQI vs GT). The LLM never sees
