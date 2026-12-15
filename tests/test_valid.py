@@ -21,6 +21,17 @@ shapely = pytest.importorskip("shapely")
 pytest.importorskip("scipy")
 from exception_agent import valid as V  # noqa: E402
 
+
+
+@pytest.fixture(autouse=True)
+def fine_detail():
+    """These tests were written for every valid part of 2 m2 with the cells' outline; the tests of
+    the primary-structure rules set what they need."""
+    V.configure(**V.DETAIL["fine"])
+    yield
+    V.configure(**V.DETAIL["primary"])
+
+
 FP = [[0, 0], [20, 0], [20, 12], [0, 12]]
 PARAMS = dict(by=None, surface=None, surfaces=None, faces=None, also=None, pitch_deg=None, azimuth_deg=None,
               height_m=None, z_m=None, footprint_edge=None, tolerance_m=None, bounds=None)
@@ -403,3 +414,18 @@ def test_rectangle_outlines_give_every_part_four_corners_and_the_step_floor_drop
     settings(min_step=0.75)                                              # the penthouse stands 0.7 m off the roof
     parts = V.assess(rm, f, "follow-dsm").proposals
     assert sorted(round(p.step_m, 1) for p in parts) == [0.8, 1.4]
+
+
+def test_primary_structures_are_the_default_and_fine_detail_is_a_choice(tmp_path):
+    import argparse
+    p = argparse.ArgumentParser()
+    V.add_arguments(p)
+    assert V.configure_from(p.parse_args([])) == V.DETAIL["primary"]
+    assert V.OUTLINE == "rectangle" and V.PRIMARY_STEP_M == 0.8 and V.MIN_PART_M2 == 4.0
+    got = V.configure_from(p.parse_args(["--surfaces-detail", "fine", "--surfaces-min-step", "0.6"]))
+    assert got == {**V.DETAIL["fine"], "min_step": 0.6}
+    f, rm = turned()
+    V.configure(**V.DETAIL["primary"])
+    parts = V.assess(rm, f, "follow-dsm").proposals
+    assert parts and all(corners(p) == 4 and p.step_m >= 0.8 and p.stats["area"] >= 4.0 for p in parts)
+    assert parts[0].sign == "below" and parts[0].stats["area"] == pytest.approx(18.0, abs=1.0)     # the terrace

@@ -184,14 +184,16 @@ for a queue). Per building:
    one; `off` never raises the regime. The loop then stops when no such region is left.
    `--llm accept` runs the loop without a model, answering every surfaces region with what it offers:
    a yardstick for what the regime does when everything the DSM proposes is built, not a way to repair.
-   What counts as a structure worth offering is set by `--surfaces-denoise M` (the difference between
-   mesh and DSM is replaced by its median over a window M wide before the finder, and a place loses
-   tails and bridges narrower than the smallest width), `--surfaces-min-area`, `--surfaces-min-width`,
-   `--surfaces-min-share` (a part covers at least this share of the roof), `--surfaces-min-step` (a
-   part stands at least this far off the mesh) and `--surfaces-outline` (`regular`: part outlines
-   follow the building's two directions, a rectangle where the part fills one, else steps of 0.5 m;
-   `rectangle`: that rectangle, else the largest rectangle that fits inside the place).
-   `calibrate` takes the same switches.
+   Only primary structures are offered by default (`--surfaces-detail primary`): the difference
+   between mesh and DSM is replaced by its median over 1.25 m before the finder and a place loses
+   tails and bridges narrower than 1 m; a part stands at least 0.8 m off the mesh (median over the
+   place), covers 4 m2, and is cut as a rectangle along the building's two directions (the rectangle
+   around the place where it fills one, else the largest rectangle that fits inside it).
+   `--surfaces-detail fine` offers every valid part of 2 m2 with the outline of its DSM cells.
+   Single values: `--surfaces-denoise`, `--surfaces-min-area`, `--surfaces-min-width`,
+   `--surfaces-min-share`, `--surfaces-min-step`, `--surfaces-outline raw|regular|rectangle`.
+   `calibrate` takes the same switches. The 0.8 m comes from the 12 Taito cases (noise parts reach
+   0.79 m there, the wanted ones start at 0.81 m): check it on a new case set.
 9. The final mesh goes once to the gate (faces, watertight, manifold, BMQI vs GT). The LLM never sees
    the gate or any GT-based number; the result is in `outcome.json` under `final_gate`.
 
