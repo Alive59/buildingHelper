@@ -581,14 +581,26 @@ def localize_underfit(model: SurfaceModel, building: dict, th: GateThresholds, f
             continue
         s = model.surfaces[o.sid]
         cx, cy = o.pieces[0]["polygon"].representative_point().coords[0]
-        line3 = []
-        if o.line:
-            pl = o.pieces[0]["plane"]
-            line3 = [np.array([[x, y, pl[0] * x + pl[1] * y + pl[2]] for x, y in o.line])]
+        pl = o.pieces[0]["plane"]
+        line3 = [np.array([[x, y, pl[0] * x + pl[1] * y + pl[2]] for x, y in ln])
+                 for ln in (o.lines or ([o.line] if o.line else [])) if len(ln) >= 2]
         head = [model.describe_surface(o.sid),
                 f"Mean distance between this face and the DSM (DSM cells at least 0.25 m inside the face, "
                 f"medians over {S.DENOISE_M:g} m so that roof equipment does not count): {o.before_m:.2f} m."]
-        if o.kind == "split":
+        if o.kind == "split" and o.how == "folds":
+            planes = "; ".join(f"{V.plane_text(p['plane'], *p['polygon'].representative_point().coords[0])} over "
+                               f"{p['polygon'].area:.1f} m2" for p in o.pieces)
+            lines = head + [
+                f"The DSM under it is {len(o.pieces)} planes: {planes}. They meet along the magenta lines "
+                "(where each plane is the lowest, or the highest for a valley). " + " ".join(o.notes) + ".",
+                f"Offered: the face is cut into these {len(o.pieces)} pieces, each on its plane. The mean distance "
+                f"over the face becomes {o.after_m:.2f} m.",
+                "If the pictures show these roof surfaces here (a hip end, a cross ridge), split it. If they show one "
+                "roof surface with something on it, dismiss it."]
+            title = (f"{o.sid}: one face where the DSM has {len(o.pieces)} planes, mean distance {o.before_m:.2f} m, "
+                     f"{o.after_m:.2f} m if split")
+            targets = [o.sid]
+        elif o.kind == "split":
             a, b = o.pieces[0], o.pieces[1]
             how = ("the fold where the two planes meet" if o.how == "fold" else
                    "a step line along one of the building's two directions")
@@ -620,6 +632,49 @@ def localize_underfit(model: SurfaceModel, building: dict, th: GateThresholds, f
             lines=lines, targets=targets, actions=["split_surface"], faces=list(s.faces),
             labels=_surface_labels(model, targets), bbox=poly.bounds, shape=poly, polylines=line3,
             data={"offer": o}))
+    return sorted(out, key=lambda r: -r.severity)
+
+
+def localize_lines(model: SurfaceModel, building: dict, th: GateThresholds, fit: FitParams) -> list[Region]:
+    """One region per ridge or step between two faces that lies off where the DSM has it."""
+    from . import structure as S
+    out = []
+    for o in S.lines_of(model, building):
+        a, b = o.names
+        if a not in model.surfaces or b not in model.surfaces:
+            continue
+        faces = list(model.surfaces[a].faces) + list(model.surfaces[b].faces)
+        pl = model.surfaces[a]
+        z = lambda x, y, sid: float(model.plane_z(sid, x, y) or 0.0)
+        line3 = [np.array([[x, y, z(x, y, a)] for x, y in ln]) for ln in o.lines if len(ln) >= 2]
+        if o.how == "ridge":
+            title = f"The ridge between {a} and {b} lies off where the DSM planes meet ({o.notes[0].split(' m')[0]} m)"
+            lines = [model.describe_surface(a), model.describe_surface(b),
+                     f"The ridge (or valley) between {a} and {b}, {o.notes[1]}: {o.notes[0]}. The first magenta line is "
+                     "the mesh ridge, the second the DSM's.",
+                     f"Offered: {a} and {b} take the planes of their own DSM cells and meet on the DSM's line. Mean "
+                     f"distance near the ridge {o.before_m:.2f} m, {o.after_m:.2f} m after.",
+                     "If the pictures show the ridge where the mesh has it (the DSM is shifted by trees or equipment), "
+                     "dismiss it."]
+        else:
+            title = f"The step between {a} and {b} lies off where the DSM height drops"
+            lines = [model.describe_surface(a), model.describe_surface(b),
+                     f"The step (wall) between {a} and {b}, {o.notes[1]}: {o.notes[0]}. The first magenta line is the "
+                     "mesh step, the second where the DSM has it.",
+                     f"Offered: the step moves to the DSM's line; the strip between the two lines takes the plane of the "
+                     f"face it then belongs to. Mean distance near the step {o.before_m:.2f} m, {o.after_m:.2f} m after.",
+                     "If the pictures show the wall where the mesh has it, dismiss it."]
+        x0 = min(p[0] for ln in o.lines for p in ln) - 1
+        y0 = min(p[1] for ln in o.lines for p in ln) - 1
+        x1 = max(p[0] for ln in o.lines for p in ln) + 1
+        y1 = max(p[1] for ln in o.lines for p in ln) + 1
+        from shapely.geometry import box as _box
+        mid = np.mean([p for ln in o.lines for p in ln], axis=0)
+        out.append(Region(
+            key=_key("line_" + o.how.replace(" ", "_"), (mid[0], mid[1], 0.0)), regime="lines",
+            kind="ridge_offset" if o.how == "ridge" else "step_offset", severity=o.severity, title=title,
+            lines=lines, targets=[a, b], actions=["move_line"], faces=faces, labels=_surface_labels(model, [a, b]),
+            bbox=(x0, y0, x1, y1), shape=_box(x0, y0, x1, y1), polylines=line3, data={"offer": o}))
     return sorted(out, key=lambda r: -r.severity)
 
 
@@ -655,12 +710,14 @@ def localize_shape(model: SurfaceModel, building: dict, th: GateThresholds, fit:
              "Roof surfaces of the mesh (heights above the ground):", *rows,
              *([f"Mean distance between the whole roof and the DSM: {total:.2f} m."] if total is not None else []),
              "Compare the roof image with the nadir view of the mesh (the same window; every face in its own colour "
-             "with its id). A building is made of a few prisms: gable (two faces of one pitch meeting at one straight "
-             "ridge), hip (four faces of one pitch), shed (one sloped face), box (one level roof). Where the mesh "
-             "breaks such a prism that the roof image shows (a gable side cut into faces of different pitch, a ridge "
-             "that is not straight, a box roof with a tilted face, a prism with extra small faces), name the faces "
-             "that make the prism and its kind with fit_prism. When every part of the roof is already a consistent "
-             "prism, dismiss."]
+             "with its id). A building is made of a few prisms: gable (two roof sides of one pitch meeting at one straight "
+             "ridge), hip (four sides of one pitch), shed (one sloped side), box (one level roof). One side of a prism "
+             "is often cut into several mesh faces, so a prism can be one face or many: name every face that belongs "
+             "to it, however many, not only two. Where the mesh breaks a prism that the roof image shows (a side cut "
+             "into faces of different pitch, a ridge that is not straight, a box roof with a tilted face), name its "
+             "faces and its kind with fit_prism; the harness reads the DSM planes under the faces named and refuses a "
+             "kind they contradict. Faces whose pitch differs by a few degrees are usually one prism already. When "
+             "every part of the roof is already a consistent prism, dismiss."]
     x0, y0, x1, y1 = frame.footprint.bounds
     return [Region(key=f"shape@{S._mesh_key(model)[:12]}", regime="shape", kind="shape_check", severity=1.0,
                    title="Shape consistency: are the roof's faces whole prisms (gable, hip, shed, box)?",
@@ -670,7 +727,8 @@ def localize_shape(model: SurfaceModel, building: dict, th: GateThresholds, fit:
 
 LOCALIZERS = {"topology": localize_topology, "position": localize_position, "geometry": localize_geometry,
               "walls": localize_walls, "regularity": localize_regularity, "face budget": localize_faces,
-              "surfaces": localize_surfaces, "underfit": localize_underfit, "shape": localize_shape}
+              "surfaces": localize_surfaces, "underfit": localize_underfit, "lines": localize_lines,
+              "shape": localize_shape}
 
 
 def localize(regime: str, model: SurfaceModel, building: dict, th: GateThresholds = GateThresholds(),

@@ -51,6 +51,9 @@ class AcceptLLM:
         if "\n- split_surface:" in user:          # an underfit region: the split or the rounded edge on offer
             return json.dumps({"action": "split_surface", "reason": "accept-all yardstick", "target": None,
                                "params": empty, "geometry": None, "diagnosis": None})
+        if "\n- move_line:" in user:              # a ridge or step off the DSM's line: the move on offer
+            return json.dumps({"action": "move_line", "reason": "accept-all yardstick", "target": None,
+                               "params": empty, "geometry": None, "diagnosis": None})
         if "\n- fit_prism:" in user:              # the shape region needs a judgement of the pictures: none here
             return json.dumps({"action": "dismiss", "reason": "accept-all yardstick", "target": None, "params": None,
                                "geometry": None, "diagnosis": "the accept-all yardstick does not judge shapes"})

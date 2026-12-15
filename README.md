@@ -168,20 +168,25 @@ for a queue). Per building:
    (topology, walls, regularity) first. (2) Underfit faces: a roof face where the DSM has two surfaces.
    The DSM is taken as 0.25 m cells, medians over 1.25 m (equipment and single trees drop out); the
    distance is the mean |DSM - mesh roof| over the face. A face is offered a split when two planes along
-   one straight line (the fold where they meet, or a step along one of the building's two directions)
+   one straight line (the fold where they meet, or a step along one of the building's two directions),
+   or up to four DSM planes meeting at their folds (taken when 0.05 m better than the best two),
    lower that distance by 0.15 m and to 60 % of what it was, each side at least 4 m2 and 1 m wide and
    the new side 0.3 m off the face's plane; a face at most 3 m wide whose neighbours, extended until
    they meet over it, fit it by the same margins is a rounded edge and is offered to them. The LLM sees
    the face and the line in the mesh pictures, the DSM close-up and the roof image, and answers
    `split_surface` or `dismiss`; kept when the distance falls by half of what was offered, no pass mark
-   is lost and the solid stays closed. (3) What other sub-scores still fail (geometry, position).
-   (4) Shape consistency: one region for the whole roof, with the roof image and a nadir view of the
+   is lost and the solid stays closed. (3) Ridge and step positions: where two faces share a straight
+   border at least 2 m long, the ridge (the line where their DSM planes meet) or the step (the jump in
+   DSM profiles across the border, spread at most 0.5 m) is compared with the mesh line; 0.3 m or more
+   off in plan and 0.03 m better distance is offered as `move_line` or `dismiss` (regime `lines`).
+   (4) What other sub-scores still fail (geometry, position).
+   (5) Shape consistency: one region for the whole roof, with the roof image and a nadir view of the
    mesh in the same window (each face in its own colour with its id). The LLM names the faces that
-   make one prism and its kind, `fit_prism` with `params.surfaces` and `params.by` gable / hip / shed
+   make one prism (one face or many) and its kind, `fit_prism` with `params.surfaces` and `params.by` gable / hip / shed
    / box, or dismisses when every part is a consistent prism. The harness fits that prism to the DSM
    over their area along the building's directions (one pitch, one straight ridge; hip over the
    aligned rectangle around the area) and cuts the faces where its planes meet; kept unless the mean
-   distance over the area rises by more than 0.05 m (`--shape-slack`; a gable, hip or shed flatter than 5 deg is refused as a box), a pass mark is lost or the
+   distance over the area rises by more than 0.05 m (`--shape-slack`; a gable, hip or shed flatter than 5 deg is refused as a box; the DSM planes under the area are counted first, and a shed over two opposite slopes, a gable or hip over one plane, or a box over one pitched plane is refused, the count told to the LLM), a pass mark is lost or the
    solid breaks. `--split-gain` sets the 0.15 m of the split. `--llm accept` builds every split and
    dismisses the shape region. All numbers are my choice, not tuned on the 12 cases yet.
    `--refine surfaces` runs the surfaces regime below instead; `--refine off` neither.

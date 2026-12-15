@@ -82,7 +82,10 @@ def repair_system_prompt(threshold: float, max_faces: int, tolerance_m: float, f
                  "planes smoothed into one, a ridge or step rounded into one face). The distance is the mean |DSM - "
                  f"mesh roof| over the face, with the DSM taken as medians over {S.DENOISE_M:g} m. split_surface is "
                  f"kept when that distance falls by at least {100 * S.KEEP_GAIN:.0f} % of what the region offers, "
-                 "no pass mark is lost and the solid stays closed.\n"
+                 "no pass mark is lost and the solid stays closed. A face may be cut into up to four planes at once.\n"
+                 "- lines regime (after underfit): a ridge or a step between two faces that lies off, in plan, where "
+                 "the DSM has it (where the two DSM planes meet, where the DSM height drops). move_line is kept on the "
+                 "same rule as split_surface, on the distance near the line.\n"
                  "- shape regime (last): whether the roof's faces form whole prisms (gable, hip, shed, box), judged by "
                  "you from the roof image and the nadir view of the mesh. fit_prism is kept unless the mean distance "
                  f"over the prism's area rises by more than {S.SHAPE_SLACK_M:g} m, a pass mark is lost or the solid "
@@ -137,7 +140,7 @@ class RepairHarness(Harness):
         except V.ValidError as e:       # no scipy, a missing grid file: the regime is off, and the run says why
             self.localizer_errors.append(f"{bid}: surfaces: {e}")
             mode = None
-        extra = ({"structure": ["underfit", "shape"], "surfaces": ["surfaces"]}.get(self.budget.refine, [])
+        extra = ({"structure": ["underfit", "lines", "shape"], "surfaces": ["surfaces"]}.get(self.budget.refine, [])
                  if mode else [])
         building = {**building, "surfaces_mode": mode, "refine_regimes": extra}
         system = self._system(mode)
@@ -219,7 +222,7 @@ class RepairHarness(Harness):
                         raise RejectedOutput("no region is open, so there is nothing to dismiss")
                     dismissed[region.key] = {"step": step, "regime": regime, "kind": region.kind,
                                              "title": region.title, "diagnosis": action["diagnosis"]}
-                    if regime in ("surfaces", "underfit") and region.shape is not None:
+                    if regime in ("surfaces", "underfit", "lines") and region.shape is not None:
                         self._dismissed_places.append((step, region.shape, action["diagnosis"]))
                     digest.append(f"- step {step}: dismissed [{region.title}] as not a defect")
                     log["result"] = "dismissed"
@@ -360,7 +363,8 @@ class RepairHarness(Harness):
             # LIAO's order (2026-12-15): topology by the intrinsic BMQI sub-scores first, then underfit faces
             # by the distance to the DSM, then what other sub-scores still fail, then shape consistency
             first = [r for r in order if r in TOPOLOGY_FIRST]
-            order = first + ["underfit"] + [r for r in order if r not in first] + [r for r in extra if r != "underfit"]
+            order = first + [r for r in extra if r != "shape"] + [r for r in order if r not in first] + \
+                [r for r in extra if r == "shape"]
         else:
             order += [r for r in extra if r not in order]     # after every failing sub-score (the surfaces regime)
         for regime in order:
@@ -373,7 +377,7 @@ class RepairHarness(Harness):
             for r in regions:
                 if r.key in dismissed:
                     continue
-                if regime in ("surfaces", "underfit") and self._same_place(r, dismissed):
+                if regime in ("surfaces", "underfit", "lines") and self._same_place(r, dismissed):
                     continue
                 if spent.get(r.key, 0) >= self.budget.max_tries_per_region:
                     set_aside.setdefault(r.key, r.title)
@@ -462,12 +466,15 @@ class RepairHarness(Harness):
     @staticmethod
     def _dsm_closeup(building: dict, region: Region, path: Path) -> list[tuple[str, str]]:
         """For a surfaces region: the DSM around it at its native pixel size."""
-        if region.regime not in ("surfaces", "underfit") or region.bbox is None:
+        if region.regime not in ("surfaces", "underfit", "lines") or region.bbox is None:
             return []
         lines = [np.asarray(line)[:, :2] for line in region.polylines] or RepairHarness._outline_of(region)
         what = (", the magenta outline is the part" if region.polylines else
                 ", the magenta outline is the surface" if lines else "")
-        if region.regime == "underfit":
+        if region.regime == "lines":
+            lines = [np.asarray(line)[:, :2] for line in region.polylines]
+            what = ", the magenta lines are the mesh's line and the DSM's line"
+        elif region.regime == "underfit":
             shape = region.shape
             rings = [np.asarray(r.coords)[:, :2] for g in getattr(shape, "geoms", [shape]) for r in (g.exterior,)] \
                 if shape is not None else []
@@ -504,15 +511,16 @@ class RepairHarness(Harness):
         """split_surface / fit_prism: the roof map is edited and the solid made again from it."""
         kind, p = action["action"], action["params"]
         try:
-            if kind == "split_surface":
+            if kind in ("split_surface", "move_line"):
                 offer = (region.data or {}).get("offer")
-                if offer is None:
-                    raise FixError("split_surface works on a region of the underfit regime; this region is none")
+                if offer is None or (kind == "move_line") != (offer.kind == "line"):
+                    raise FixError(f"{kind} works on a region that offers it; this region does not")
                 rm = offer.roofmap
                 judged = {"before_m": offer.before_m, "offered_m": offer.after_m, "mask": offer.mask,
                           "kind": offer.kind, "how": offer.how}
-                notes = [f"{offer.sid} " + ("split along the line offered" if offer.kind == "split" else
-                                            "given to " + " and ".join(sorted({q['to'] for q in offer.pieces})))]
+                notes = [(f"{' and '.join(offer.names)}: the {offer.how} moved to the DSM's line" if offer.kind == "line" else
+                          f"{offer.sid} split into {len(offer.pieces)} pieces as offered" if offer.kind == "split" else
+                          f"{offer.sid} given to " + " and ".join(sorted({q['to'] for q in offer.pieces})))]
             else:
                 st = S.state_of(model, building)
                 if st is None:
@@ -530,7 +538,8 @@ class RepairHarness(Harness):
                           "surfaces": fit.sids, "fitted": {k: (round(v, 3) if isinstance(v, float) else v)
                                                            for k, v in fit.fitted.items()}}
                 bits = ", ".join(f"{k.replace('_', ' ')} {v:.2f}" for k, v in fit.fitted.items() if isinstance(v, float))
-                notes = [f"{', '.join(fit.sids)} fitted as one {fit.kind} ({bits}); {len(fit.pieces)} face(s)"]
+                notes = [f"{', '.join(fit.sids)} fitted as one {fit.kind} ({bits}); {len(fit.pieces)} face(s); "
+                         f"DSM under them: {fit.fitted.get('dsm')}"]
             mesh = rm.to_mesh()
         except RoofMapError as e:
             raise FixError(f"the roof could not be made again with this change ({e})") from e
@@ -669,6 +678,8 @@ class RepairHarness(Harness):
                 low = "underfit faces: one mesh face where the DSM has two surfaces"
             elif regime == "shape":
                 low = "shape consistency: the roof's faces as whole prisms"
+            elif regime == "lines":
+                low = "ridge and step positions against the DSM"
             lines += [f"Regime this step: {regime} ({low}). {n_open} region(s) open in it; this is the worst:",
                       f"REGION: {region.title}", *region.lines, "",
                       "Parts you may name: " + (", ".join(region.targets) or "none"),

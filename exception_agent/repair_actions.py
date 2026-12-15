@@ -15,7 +15,7 @@ from .localize import Region
 
 FOOTPRINT_ACTIONS = ("clip_to_footprint", "extend_to_footprint")     # footprint_fix.py: act on the region's area
 SURFACE_ACTIONS = ("build_part", "replane_surface")                   # valid.py + roofmap.py: what the DSM proposes
-STRUCTURE_ACTIONS = ("split_surface", "fit_prism")                    # structure.py + roofmap.py: underfit, shape
+STRUCTURE_ACTIONS = ("split_surface", "fit_prism", "move_line")                    # structure.py + roofmap.py: underfit, shape
 OTHER_ACTIONS = ("dismiss", "rebuild_full", "give_up")
 REPAIR_ACTIONS = LOCAL_ACTIONS + FOOTPRINT_ACTIONS + SURFACE_ACTIONS + STRUCTURE_ACTIONS + OTHER_ACTIONS
 
@@ -88,7 +88,10 @@ ACTION_HELP = {
                       "side on its own plane (an underfit face), or its area given to the neighbours named, which then "
                       "meet at one sharp line (a rounded edge). Walls are made where the sides stand apart. Kept when "
                       "the mean distance to the DSM over the face falls as offered and the solid stays closed."),
-    "fit_prism": ("`params.surfaces`: the roof faces that make one prism (they must form one connected area). "
+    "move_line": ("No target. The ridge or step moves to where the DSM has it, as the region offers (the second "
+                  "magenta line). Kept when the mean distance to the DSM near the line falls as offered and the solid "
+                  "stays closed."),
+    "fit_prism": ("`params.surfaces`: every roof face that makes one prism, one or many (they must form one connected area). "
                   '`params.by`: "gable", "hip", "shed" or "box". They are replaced by that prism fitted to the DSM over '
                   "their area, along the building's directions: one pitch, one straight ridge, the faces cut where "
                   "the prism's planes meet. Kept unless the mean distance to the DSM over that area rises by more than "

@@ -209,17 +209,17 @@ def test_the_loop_splits_an_underfit_face_then_asks_about_the_shape(tmp_path):
 
 
 def test_fit_prism_makes_a_lopsided_gable_whole_and_a_second_fit_changes_nothing(tmp_path):
-    script = [act("fit_prism", surfaces=["R1", "R2"], by="gable"), act("fit_prism", surfaces=["G1.1", "G1.2"], by="gable"),
-              act("dismiss", diagnosis="one gable")]
+    script = [act("dismiss", diagnosis="leave the ridge"), act("fit_prism", surfaces=["R1", "R2"], by="gable"),
+              act("fit_prism", surfaces=["G1.1", "G1.2"], by="gable"), act("dismiss", diagnosis="one gable")]
     outcome, steps, final = run(tmp_path, gable, script, lopsided())
-    assert steps[0]["regime"] == "shape" and steps[0]["result"] == "kept"
+    assert steps[0]["regime"] == "lines" and steps[1]["regime"] == "shape" and steps[1]["result"] == "kept"
     assert final.top_z_at(10, 6) == pytest.approx(5 + 6 * T25, abs=0.05)
     assert final.top_z_at(10, 2) == pytest.approx(5 + 2 * T25, abs=0.05)
 
 
 def test_a_prism_that_fits_the_dsm_much_worse_is_rolled_back(tmp_path):
-    outcome, steps, final = run(tmp_path, gable, [act("fit_prism", surfaces=["R1", "R2"], by="box")], lopsided())
-    assert steps[0]["result"] == "rolled_back" and "ROLLED BACK" in outcome["summary"]
+    outcome, steps, final = run(tmp_path, gable, [act("dismiss", diagnosis="leave the ridge"), act("fit_prism", surfaces=["R1", "R2"], by="box")], lopsided())
+    assert steps[1]["result"] == "rolled_back" and "ROLLED BACK" in outcome["summary"]
     assert final.top_z_at(10, 2) == pytest.approx(5 + 2 * 0.40, abs=0.05)
 
 
@@ -231,3 +231,49 @@ def test_the_accept_all_yardstick_builds_the_splits_and_dismisses_the_shape(tmp_
 def test_refine_surfaces_and_off_do_not_raise_the_new_regimes(tmp_path):
     outcome, steps, _ = run(tmp_path, gable, [], flat(7.8), refine="off")
     assert steps == [] or all(s["regime"] not in ("underfit", "shape") for s in steps)
+
+
+# --- more than two planes, line positions, prisms the DSM contradicts ---------------------------
+
+def hip(x, y):
+    return np.where(inside(x, y), 5.0 + T25 * np.minimum.reduce([y, 12 - y, x, 20 - x]), 0.0)
+
+
+def test_a_level_face_over_a_hip_is_split_into_its_four_planes_in_one_offer():
+    o, = S.find_underfit(flat(6.5), frame(hip))
+    assert o.how == "folds" and len(o.pieces) == 4 and o.after_m < 0.05
+    assert {round(V.pitch_of(p["plane"])) for p in o.pieces} == {25}
+    assert len(o.lines) >= 4 and not sum(structure_defects(o.roofmap.to_mesh()).values())
+
+
+def test_a_ridge_off_the_dsm_ridge_is_offered_a_move_onto_it():
+    o, = S.find_lines(lopsided(), frame(gable))
+    assert o.how == "ridge" and sorted(o.names) == ["R1", "R2"] and o.notes[0].startswith("1.00 m")
+    mesh = o.roofmap.to_mesh()
+    assert mesh.top_z_at(10, 6) == pytest.approx(5 + 6 * T25, abs=0.05)
+
+
+def test_a_step_off_the_dsm_step_is_offered_a_move_onto_it():
+    rm = RoofMap([Cell("R1", shapely.box(0, 0, 11, 12), (0, 0, 5.0), "R1"), Cell("R2", shapely.box(11, 0, 20, 12), (0, 0, 7.0), "R2")], 0.0)
+    o, = S.find_lines(rm, frame(two_levels))
+    assert o.how == "step line" and "1.0" in o.notes[0]
+    mesh = o.roofmap.to_mesh()
+    assert mesh.top_z_at(11.5, 6) == pytest.approx(5.0, abs=0.01) and mesh.top_z_at(12.5, 6) == pytest.approx(7.0, abs=0.01)
+    good = RoofMap([Cell("R1", shapely.box(0, 0, 12, 12), (0, 0, 5.0), "R1"), Cell("R2", shapely.box(12, 0, 20, 12), (0, 0, 7.0), "R2")], 0.0)
+    assert S.find_lines(good, frame(two_levels)) == []
+
+
+def test_a_shed_over_two_opposite_slopes_and_a_gable_over_one_plane_are_refused():
+    with pytest.raises(ValueError, match="slopes two ways"):
+        S.fit_prism(lopsided(), frame(gable), ["R1", "R2"], "shed")
+    shed = lambda x, y: np.where(inside(x, y), 5.0 + 0.3 * y, 0.0)
+    with pytest.raises(ValueError, match="one plane"):
+        S.fit_prism(lopsided(), frame(shed), ["R1", "R2"], "gable")
+    assert "2 plane(s)" in S.fit_prism(lopsided(), frame(gable), ["R1", "R2"], "gable").fitted["dsm"]
+
+
+def test_the_loop_moves_a_ridge_before_it_asks_about_the_shape(tmp_path):
+    outcome, steps, final = run(tmp_path, gable, [act("move_line"), act("dismiss", diagnosis="one gable")], lopsided())
+    assert [s["regime"] for s in steps] == ["lines", "shape"] and steps[0]["result"] == "kept"
+    assert steps[0]["region"]["kind"] == "ridge_offset" and "lines regime" in steps[0]["prompt"][0]["content"]
+    assert final.top_z_at(10, 6) == pytest.approx(5 + 6 * T25, abs=0.05)

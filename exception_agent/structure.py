@@ -56,6 +56,13 @@ SHAPE_SLACK_M = 0.05    # a prism may raise the mean distance over its area by t
                         # lost on the 12 Taito cases: case07 shed / gable, case09 gables, case03 shed)
 LEVEL_PRISM_DEG = 5.0   # a gable, hip or shed fitted flatter than this is a box: refused as that kind
 PRISMS = ("gable", "hip", "shed", "box")
+MAX_PLANES = 4          # a face is offered a split into at most this many DSM planes in one step
+MULTI_BETTER_M = 0.05   # ... more than two only when that leaves this much less distance than two
+ONE_PLANE_SHARE = 0.85  # the DSM under faces is "one plane" when one plane holds this share of its cells
+LINE_OFF_M = 0.3        # a ridge or step this far (plan) from where the DSM has it is offered a move
+LINE_GAIN_M = 0.03      # ... when moving it lowers the mean distance over the two faces by this
+MIN_LINE_M = 2.0        # ridges and steps shorter than this are not checked
+STEP_RISE_M = 0.5       # a border where the two faces stand this far apart in height is a step
 RANSAC_TRIES = 300
 SETTINGS = {"split_gain": "SPLIT_GAIN_M", "split_ratio": "SPLIT_RATIO", "part_off": "PART_OFF_M",
             "round_width": "ROUND_WIDTH_M", "shape_slack": "SHAPE_SLACK_M", "denoise": "DENOISE_M"}
@@ -201,7 +208,7 @@ def state_of(model, building: dict) -> tuple[V.Frame, RoofMap, Grid] | None:
     if _LAST.get("key") != key:
         rm = RoofMap.from_model(model)
         _LAST.clear()
-        _LAST.update(key=key, value=(frame, rm, Grid(frame, rm)), underfit=None)
+        _LAST.update(key=key, value=(frame, rm, Grid(frame, rm)), underfit=None, lines=None)
     return _LAST["value"]
 
 
@@ -268,6 +275,102 @@ def two_planes(x, y, z, seed: int = 0):
     return A, B, onB
 
 
+def k_planes(x, y, z, kmax: int = MAX_PLANES, min_n: int = 3, seed: int = 0):
+    """The DSM cells as up to `kmax` planes, each followed by at least `min_n` cells: (planes, label per cell)."""
+    rng = np.random.default_rng(seed)
+    planes, rest = [], np.ones(len(z), bool)
+    while len(planes) < kmax and rest.sum() >= max(min_n, 3):
+        got = _ransac(x[rest], y[rest], z[rest], rng)
+        if got is None:
+            break
+        p, inl = got
+        if inl.sum() < min_n:
+            break
+        planes.append(p)
+        idx = np.flatnonzero(rest)
+        rest[idx[inl]] = False
+    if not planes:
+        return [], np.zeros(len(z), int)
+    for _ in range(2):
+        R = np.abs(z[:, None] - (np.asarray(planes)[:, 0][None] * x[:, None] + np.asarray(planes)[:, 1][None] * y[:, None]
+                                 + np.asarray(planes)[:, 2][None]))
+        lab = np.argmin(R, axis=1)
+        keep = [k for k in range(len(planes)) if (lab == k).sum() >= min_n]
+        planes = [_fit(x[lab == k], y[lab == k], z[lab == k]) for k in keep]
+        if not planes:
+            return [], np.zeros(len(z), int)
+    R = np.abs(z[:, None] - (np.asarray(planes)[:, 0][None] * x[:, None] + np.asarray(planes)[:, 1][None] * y[:, None]
+                             + np.asarray(planes)[:, 2][None]))
+    return planes, np.argmin(R, axis=1)
+
+
+def dsm_planes_text(planes, lab, x, y) -> str:
+    """'N planes: share pitch / direction, ...' for the planes of k_planes, largest first."""
+    n = len(lab)
+    order = sorted(range(len(planes)), key=lambda k: -(lab == k).sum())
+    bits = []
+    for k in order:
+        p, sh = planes[k], (lab == k).sum() / max(n, 1)
+        if sh < 0.05:
+            continue
+        az = V.azimuth_of(p)
+        bits.append(f"{100 * sh:.0f} % {V.pitch_of(p):.0f} deg" + (f" rising toward {az % 360:.0f} deg" if az is not None and
+                                                                 V.pitch_of(p) >= 2 else " (level)"))
+    return f"{len(bits)} plane(s): " + ", ".join(bits)
+
+
+def _multi_split(g: Grid, name: str, t, x, y, z, h0, e0) -> Offer | None:
+    """A face cut where three or four DSM planes meet (a hip end, a cross ridge): the lower or the
+    upper envelope of the planes, whichever matches the cells' own planes better."""
+    f = g.f
+    min_n = int(math.ceil(MIN_PART_M2 / f.C ** 2))
+    planes, lab = k_planes(x, y, z, MAX_PLANES, min_n, seed=zlib.crc32(name.encode()) + 7)
+    if len(planes) < 3:
+        return None
+    if max(V.pitch_of(p) for p in planes) > MAX_PITCH_DEG:
+        return None
+    P = np.asarray(planes)
+    Zs = P[:, 0][None] * x[:, None] + P[:, 1][None] * y[:, None] + P[:, 2][None]
+    best = None
+    for sign in (1, -1):        # lower envelope (ridges, hips), upper (valleys)
+        env = np.argmin(sign * Zs, axis=1)
+        ag = float((env == lab).mean())
+        if best is None or ag > best[0]:
+            best = (ag, sign)
+    ag, sign = best
+    if ag < SIDE_SHARE:
+        return None
+    poly = g.polygon(name)
+    pieces = [(q, tuple(sign * v for v in pl)) for q, pl in _envelope(poly, [tuple(sign * v for v in p) for p in planes])]
+    pieces = [(q, tuple(float(v) for v in pl)) for q, pl in pieces]
+    if len(pieces) < 3:
+        return None
+    for q, _ in pieces:
+        if q.area < MIN_PART_M2 or not _wide(q, MIN_WIDTH_M):
+            return None
+    rm = V.copy_map(g.rm)
+    rm.cells = [c for c in rm.cells if (c.source or c.id) != name]
+    out = []
+    for k, (q, pl) in enumerate(sorted(pieces, key=lambda r: -r[0].area)):
+        nm = name if k == 0 else f"{name}s{k}"
+        rm.cells.append(Cell(f"{nm}.m", q, pl, nm))
+        out.append({"polygon": q, "plane": pl, "to": name if k == 0 else "new"})
+    after = Grid(f, rm)
+    e1 = after.distance(t)
+    if e1 is None or e0 - e1 < SPLIT_GAIN_M or e1 > SPLIT_RATIO * e0:
+        return None
+    shapely = _shapely()
+    borders = []
+    for i in range(len(out)):
+        for j in range(i + 1, len(out)):
+            common = out[i]["polygon"].boundary.intersection(out[j]["polygon"].buffer(1e-3))
+            for gg in shapely.get_parts(common):
+                if gg.geom_type == "LineString" and gg.length > 0.2:
+                    borders.append([tuple(c) for c in gg.coords])
+    return Offer("split", name, rm, t, e0, e1, float(poly.area), [], out, "folds", (e0 - e1) * float(poly.area),
+                 notes=[f"{100 * ag:.0f} % of its DSM cells lie in the piece of the plane they follow"], lines=borders)
+
+
 def _best_cut(t: np.ndarray, onB: np.ndarray) -> tuple[float, float, bool]:
     """Threshold on the projections t that best separates the cells (agreement, threshold, B on the high side)."""
     order = np.argsort(t)
@@ -300,9 +403,11 @@ class Offer:
     area: float
     line: list                      # [(x, y), (x, y)]: the dividing line, clipped to the face
     pieces: list[dict]              # {"polygon", "plane", "to"}: "to" = the surface it joins, or "new"
-    how: str                        # "fold" | "step" | "neighbours"
+    how: str                        # "fold" | "step" | "neighbours" | "folds" | "ridge" | "step line"
     severity: float
     notes: list[str] = field(default_factory=list)
+    lines: list = field(default_factory=list)    # polylines [(x, y), ...] to draw: dividing lines, a moved ridge / step
+    names: list = field(default_factory=list)    # line offers: the two faces
 
 
 def _clip_line(poly, p0, d) -> list:
@@ -318,6 +423,26 @@ def _clip_line(poly, p0, d) -> list:
 
 
 def _split_offer(g: Grid, name: str) -> Offer | None:
+    """The better of a split into two planes along one line and a split into three or four planes."""
+    two = _two_split(g, name)
+    f = g.f
+    t = g.mask(name) & g.tested
+    if t.sum() * f.C ** 2 < 3 * MIN_PART_M2:
+        return two
+    x, y, z, h0 = f.X[t], f.Y[t], g.Zd[t], g.H[t]
+    e0 = float(np.abs(z - h0).mean())
+    if e0 < SPLIT_GAIN_M:
+        return two
+    try:
+        multi = _multi_split(g, name, t, x, y, z, h0, e0)
+    except (RoofMapError, ValueError):
+        multi = None
+    if multi is not None and (two is None or multi.after_m < two.after_m - MULTI_BETTER_M):
+        return multi
+    return two
+
+
+def _two_split(g: Grid, name: str) -> Offer | None:
     f = g.f
     m = g.mask(name)
     t = m & g.tested
@@ -474,6 +599,187 @@ def find_underfit(rm: RoofMap, frame: V.Frame) -> list[Offer]:
     return sorted(out, key=lambda o: -o.severity)
 
 
+# --- ridge and step positions -----------------------------------------------------------------
+
+def _border(g: Grid, a: str, b: str):
+    """The border two faces share, as a straight segment: (p0, d, t0, t1, length), or None."""
+    shapely = _shapely()
+    common = g.polygon(a).boundary.intersection(g.polygon(b).buffer(1e-3))
+    segs = [np.asarray(gg.coords)[:, :2] for gg in shapely.get_parts(common) if gg.geom_type == "LineString"]
+    if not segs:
+        return None
+    length = float(sum(np.hypot(*np.diff(q, axis=0).T).sum() for q in segs))
+    if length < MIN_LINE_M:
+        return None
+    pts = np.vstack(segs)
+    c = pts.mean(axis=0)
+    _, _, vt = np.linalg.svd(pts - c)
+    d = vt[0]
+    tt = (pts - c) @ d
+    if float(np.abs((pts - c) @ np.array([-d[1], d[0]])).max()) > 0.5:
+        return None            # not one straight border (an L-shaped meeting): left alone
+    return c, d, float(tt.min()), float(tt.max()), length
+
+
+def _band_mask(g: Grid, names, c, d, t0, t1, half: float) -> np.ndarray:
+    """DSM cells of the faces within `half` of the border segment (no border-cell exclusion)."""
+    f = g.f
+    m = np.zeros(g.G.shape, bool)
+    for nm in names:
+        m |= g.mask(nm)
+    rel = np.stack([f.X - c[0], f.Y - c[1]], axis=-1)
+    along, across = rel @ d, rel @ np.array([-d[1], d[0]])
+    return m & (along >= t0) & (along <= t1) & (np.abs(across) <= half) & f.inside & ~f.edge & np.isfinite(f.Z)
+
+
+def _ridge_offer(g: Grid, a: str, b: str, seg) -> Offer | None:
+    f = g.f
+    c, d, t0, t1, length = seg
+    qa, qb = [], []
+    for nm, out in ((a, qa), (b, qb)):
+        m = g.mask(nm) & g.tested
+        if m.sum() * f.C ** 2 < MIN_PART_M2:
+            return None
+        out.append(_fit(f.X[m], f.Y[m], g.Zd[m]))
+    Da, Db = qa[0], qb[0]
+    dd = np.array([Da[0] - Db[0], Da[1] - Db[1]])
+    if np.hypot(*dd) < math.tan(math.radians(5.0)) or min(V.pitch_of(Da), V.pitch_of(Db)) < 3.0:
+        return None
+    ld = np.array([-dd[1], dd[0]]) / np.hypot(*dd)                    # the DSM ridge's direction
+    if abs(float(ld @ d)) < math.cos(math.radians(10.0)):
+        return None
+    p0 = -(Da[2] - Db[2]) * dd / (dd @ dd)                            # a point of the DSM ridge
+    # the mesh ridge's midpoint against the DSM ridge: distance in plan
+    dist = float(abs((c - p0) @ (dd / np.hypot(*dd))))
+    if dist < LINE_OFF_M:
+        return None
+    shapely = _shapely()
+    band = shapely.buffer(shapely.LineString([c + t0 * d, c + t1 * d]), dist + 0.75, cap_style="flat")
+    U = _snap(shapely.union(g.polygon(a), g.polygon(b)))
+    side_a = _halfplane(p0, dd if (np.asarray(g.polygon(a).representative_point().coords[0]) - p0) @ dd >= 0 else -dd)
+    new_a = _snap(shapely.union(shapely.difference(g.polygon(a), band), shapely.intersection(shapely.intersection(U, band), side_a)))
+    new_b = _snap(shapely.difference(U, new_a))
+    mask = _band_mask(g, (a, b), c, d, t0, t1, dist + 0.75)
+    if mask.sum() < 6:
+        return None
+    rm = V.copy_map(g.rm)
+    rm.cells = [cl for cl in rm.cells if (cl.source or cl.id) not in (a, b)]
+    pieces = []
+    for nm, geom, pl in ((a, new_a, Da), (b, new_b, Db)):
+        for k, q in enumerate(_pieces(geom)):
+            rm.cells.append(Cell(f"{nm}.l{k}", q, plane_from(*pl), nm))
+            pieces.append({"polygon": q, "plane": plane_from(*pl), "to": nm})
+    after = Grid(f, rm)
+    e0, e1 = g.distance(mask), after.distance(mask)
+    if e0 is None or e1 is None or e0 - e1 < LINE_GAIN_M:
+        return None
+    dl = _clip_line(U, p0, ld)
+    return Offer("line", a, rm, mask, e0, e1, float(U.area), dl, pieces, "ridge", (e0 - e1) * length,
+                 notes=[f"{dist:.2f} m in plan between the mesh ridge and the line where the DSM planes of {a} and {b} meet",
+                        f"{length:.1f} m long"],
+                 lines=[[tuple(c + t0 * d), tuple(c + t1 * d)]] + ([dl] if dl else []), names=[a, b])
+
+
+def _step_offer(g: Grid, a: str, b: str, seg) -> Offer | None:
+    """a stands higher than b along their border: where does the DSM height jump?"""
+    f = g.f
+    c, d, t0, t1, length = seg
+    nrm = np.array([-d[1], d[0]])
+    if (np.asarray(g.polygon(b).representative_point().coords[0]) - c) @ nrm < 0:
+        nrm = -nrm                                                    # from a (high) toward b (low)
+    ss = np.arange(-2.0, 2.0001, f.C / 2)
+    offs = []
+    for tt in np.linspace(t0 + 0.5, t1 - 0.5, max(3, int(length))):
+        q = c + tt * d
+        px, py = q[0] + ss * nrm[0], q[1] + ss * nrm[1]
+        j = np.clip(np.round((px - f.xc[0]) / f.C).astype(int), 0, f.nx - 1)
+        i = np.clip(np.round((py - f.yc[0]) / f.C).astype(int), 0, f.ny - 1)
+        z = f.Z[i, j]
+        if not np.isfinite(z).all():
+            continue
+        hi, lo = float(np.median(z[ss <= -0.75])), float(np.median(z[ss >= 0.75]))
+        if hi - lo < 0.6 * STEP_RISE_M:
+            continue
+        mid = (hi + lo) / 2
+        below = np.flatnonzero(z < mid)
+        k = int(below[0]) if len(below) else None
+        if k is None or k == 0:
+            continue
+        s1, s2, z1, z2 = ss[k - 1], ss[k], z[k - 1], z[k]
+        offs.append(float(s1 + (z1 - mid) / (z1 - z2) * (s2 - s1)) if z1 != z2 else float(s2))
+    if len(offs) < 3:
+        return None
+    off = float(np.median(offs))
+    spread = float(np.subtract(*np.percentile(offs, [75, 25])))
+    if abs(off) < LINE_OFF_M or spread > 0.5:
+        return None
+    shapely = _shapely()
+    o = abs(off)
+    sgn = 1.0 if off > 0 else -1.0                                    # > 0: the DSM step lies inside b
+    A0, A1 = c + t0 * d, c + t1 * d
+    strip = shapely.Polygon([A0, A1, A1 + sgn * o * nrm, A0 + sgn * o * nrm])
+    gain, lose = (a, b) if off > 0 else (b, a)
+    piece = _snap(shapely.intersection(strip, g.polygon(lose)))
+    if piece.is_empty or piece.area < 0.2:
+        return None
+    rm = V.copy_map(g.rm)
+    try:
+        rm.cut(piece, g.plane(gain), f"{gain}.mv", scrap_w=V.SCRAP_W)
+    except RoofMapError:
+        return None
+    for cl in rm.last_cut:
+        cl.source = gain
+    mask = _band_mask(g, (a, b), c, d, t0, t1, o + 0.75)
+    after = Grid(f, rm)
+    e0, e1 = g.distance(mask), after.distance(mask)
+    if e0 is None or e1 is None or e0 - e1 < LINE_GAIN_M:
+        return None
+    new_line = [tuple(A0 + off * nrm), tuple(A1 + off * nrm)]
+    return Offer("line", a, rm, mask, e0, e1, float(piece.area), new_line,
+                 [{"polygon": piece, "plane": tuple(g.plane(gain)), "to": gain}], "step line", (e0 - e1) * length,
+                 notes=[f"the DSM height drops {o:.2f} m {'past' if off > 0 else 'before'} the mesh step, toward {b} "
+                        f"(median of {len(offs)} profiles across it, spread {spread:.2f} m)", f"{length:.1f} m long"],
+                 lines=[[tuple(A0), tuple(A1)], new_line], names=[a, b])
+
+
+def find_lines(rm: RoofMap, frame: V.Frame) -> list[Offer]:
+    """Ridges and steps between two faces whose position in plan is off where the DSM has it."""
+    g = Grid(frame, rm)
+    out, seen = [], set()
+    for a in g.names:
+        for b in g.neighbours(a, MIN_LINE_M):
+            key = tuple(sorted((a, b)))
+            if key in seen:
+                continue
+            seen.add(key)
+            seg = _border(g, a, b)
+            if seg is None:
+                continue
+            c, d, t0, t1, _ = seg
+            mid = c + 0.5 * (t0 + t1) * d
+            za = float(np.dot(g.plane(a)[:2], mid) + g.plane(a)[2])
+            zb = float(np.dot(g.plane(b)[:2], mid) + g.plane(b)[2])
+            try:
+                if abs(za - zb) >= STEP_RISE_M:
+                    o = _step_offer(g, a, b, seg) if za > zb else _step_offer(g, b, a, seg)
+                else:
+                    o = _ridge_offer(g, a, b, seg)
+            except (RoofMapError, ValueError):
+                o = None
+            if o is not None:
+                out.append(o)
+    return sorted(out, key=lambda o: -o.severity)
+
+
+def lines_of(model, building: dict) -> list:
+    st = state_of(model, building)
+    if st is None:
+        return []
+    if _LAST.get("lines") is None:
+        _LAST["lines"] = find_lines(st[1], st[0])
+    return _LAST["lines"]
+
+
 # --- prisms ---------------------------------------------------------------------------------
 
 def _axes(theta: float):
@@ -611,6 +917,20 @@ def fit_prism(rm: RoofMap, frame: V.Frame, sids: list[str], kind: str) -> PrismF
     if got is None:
         raise ValueError(f"no {kind} fits the DSM over these surfaces (its pitch would not be positive)")
     planes, fitted = got
+    min_n = max(6, int(0.1 * len(z)))
+    dp, lab = k_planes(x, y, z, MAX_PLANES, min_n, seed=zlib.crc32(",".join(sids).encode()))
+    evidence = dsm_planes_text(dp, lab, x, y) if dp else "no plane"
+    shares = sorted((((lab == k).mean(), dp[k]) for k in range(len(dp))), key=lambda r: -r[0]) if dp else []
+    main = [(sh, p) for sh, p in shares if sh >= 0.25 and V.pitch_of(p) >= LEVEL_PRISM_DEG]
+    if kind == "shed" and len(main) >= 2:
+        az = [V.azimuth_of(p) for _, p in main[:2]]
+        if None not in az and abs((az[0] - az[1] + 180) % 360 - 180) >= 90:
+            raise ValueError(f"the DSM under these faces slopes two ways ({evidence}): not one shed")
+    if kind in ("gable", "hip") and shares and shares[0][0] >= ONE_PLANE_SHARE:
+        raise ValueError(f"the DSM under these faces is one plane ({evidence}): a shed or a box, not a {kind}")
+    if kind == "box" and shares and shares[0][0] >= ONE_PLANE_SHARE and V.pitch_of(shares[0][1]) >= 2 * LEVEL_PRISM_DEG:
+        raise ValueError(f"the DSM under these faces is one sloped plane ({evidence}): not a box")
+    fitted = {**fitted, "dsm": evidence}
     if kind != "box" and fitted.get("pitch", 90.0) < LEVEL_PRISM_DEG:
         raise ValueError(f"the DSM over these faces is level (a {kind} would have a pitch of {fitted['pitch']:.1f} deg): "
                          "that is a box, not a " + kind)
@@ -639,7 +959,7 @@ def why_not(before_m: float, after_m: float | None, kind: str, offered_after: fl
     """The keep rule of the underfit and shape actions on the distance alone (None = keep)."""
     if after_m is None:
         return "the DSM distance could not be measured after the edit"
-    if kind == "split_surface":
+    if kind in ("split_surface", "move_line"):
         need = before_m - KEEP_GAIN * (before_m - (offered_after if offered_after is not None else before_m))
         if after_m > need + 1e-9:
             return (f"the mean DSM distance over the face is {after_m:.2f} m after the edit (it was {before_m:.2f} m; "
