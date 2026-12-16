@@ -183,9 +183,12 @@ for a queue). Per building:
    (5) Shape consistency: one region for the whole roof, with the roof image and a nadir view of the
    mesh in the same window (each face in its own colour with its id). The LLM names the faces that
    make one prism (one face or many) and its kind, `fit_prism` with `params.surfaces` and `params.by` gable / hip / shed
-   / box, or dismisses when every part is a consistent prism. The harness fits that prism to the DSM
-   over their area along the building's directions (one pitch, one straight ridge; hip over the
-   aligned rectangle around the area) and cuts the faces where its planes meet; kept unless the mean
+   / box, or dismisses when every part is a consistent prism. The prisms themselves come from the DSM: faces whose DSM planes meet at a ridge or hip (each
+   plane passes above the other face) or lie in one plane are one prism; a step (the DSM jumps across
+   the border by 0.4 m or more), a valley or a bend separates them. The list goes to the LLM, and
+   fit_prism takes all faces of one such prism and no others. The harness fits that prism to the DSM
+   over their area along the building's directions (one pitch, one straight ridge, which runs across the direction the DSM planes rise in; a hip
+   over the aligned rectangle around the area, its ends with their own pitch) and cuts the faces where its planes meet; kept unless the mean
    distance over the area rises by more than 0.05 m (`--shape-slack`; a gable, hip or shed flatter than 5 deg is refused as a box; the DSM planes under the area are counted first, and a shed over two opposite slopes, a gable or hip over one plane, or a box over one pitched plane is refused, the count told to the LLM), a pass mark is lost or the
    solid breaks. `--split-gain` sets the 0.15 m of the split. `--llm accept` builds every split and
    dismisses the shape region. All numbers are my choice, not tuned on the 12 cases yet.

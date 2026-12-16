@@ -203,7 +203,7 @@ def test_the_loop_splits_an_underfit_face_then_asks_about_the_shape(tmp_path):
     assert "Regime this step: underfit" in prompt and "the fold where the two planes meet" in prompt
     assert any("DSM around the region" in label for label, _ in steps[0]["images"])
     shape = steps[1]["prompt"][1]["content"]
-    assert "Regime this step: shape" in shape and "- fit_prism:" in shape
+    assert "Regime this step: shape" in shape and "- fit_prism:" in shape and "Prisms the DSM shows" in shape
     assert any(label.startswith("Nadir view of the mesh") for label, _ in steps[1]["images"])
     assert "underfit regime" in steps[0]["prompt"][0]["content"]
 
@@ -277,3 +277,44 @@ def test_the_loop_moves_a_ridge_before_it_asks_about_the_shape(tmp_path):
     assert [s["regime"] for s in steps] == ["lines", "shape"] and steps[0]["result"] == "kept"
     assert steps[0]["region"]["kind"] == "ridge_offset" and "lines regime" in steps[0]["prompt"][0]["content"]
     assert final.top_z_at(10, 6) == pytest.approx(5 + 6 * T25, abs=0.05)
+
+
+# --- prisms as the DSM shows them -------------------------------------------------------------
+
+T50 = math.tan(math.radians(50))
+
+
+def hip_and_box(x, y):
+    """A hip over x < 14 (sides 25 deg, ends 50 deg, eaves 5 m) and a level roof at 4 m east of it."""
+    hipz = 5.0 + np.minimum(T25 * np.minimum(y, 12 - y), T50 * np.clip(np.minimum(x, 14 - x), 0, None))
+    return np.where(inside(x, y), np.where(x < 14, hipz, 4.0), 0.0)
+
+
+def hip_mesh(end_pitch=50.0):
+    te = math.tan(math.radians(end_pitch))
+    xr = 6 * T25 / T50
+    return RoofMap([Cell("R1", shapely.Polygon([(0, 0), (14, 0), (14 - xr, 6), (xr, 6)]), (0.0, T25, 5.0), "R1"),
+                    Cell("R2", shapely.Polygon([(xr, 6), (14 - xr, 6), (14, 12), (0, 12)]), (0.0, -T25, 5.0 + 12 * T25), "R2"),
+                    Cell("R3", shapely.Polygon([(0, 0), (xr, 6), (0, 12)]), (te, 0.0, 5.0), "R3"),
+                    Cell("R4", shapely.Polygon([(14, 0), (14, 12), (14 - xr, 6)]), (-te, 0.0, 5.0 + 14 * te), "R4"),
+                    Cell("R5", shapely.box(14, 0, 20, 12), (0.0, 0.0, 4.0), "R5")], 0.0)
+
+
+def test_the_dsm_groups_a_hip_with_its_steep_ends_and_keeps_the_lower_roof_apart():
+    groups, how = S.prism_groups(S.Grid(frame(hip_and_box), hip_mesh()))
+    assert sorted(map(sorted, groups)) == [["R1", "R2", "R3", "R4"], ["R5"]]
+    assert how[("R1", "R2")][0] == "ridge" and how[("R1", "R3")][0] == "ridge" and how[("R4", "R5")][0] == "step"
+
+
+def test_fit_prism_refuses_faces_of_two_prisms_and_half_a_prism():
+    rm, f = hip_mesh(), frame(hip_and_box)
+    with pytest.raises(ValueError, match="more than one prism"):
+        S.fit_prism(rm, f, ["R1", "R2", "R3", "R4", "R5"], "hip")
+    with pytest.raises(ValueError, match="also holds R3, R4"):
+        S.fit_prism(rm, f, ["R1", "R2"], "gable")
+
+
+def test_a_hip_gets_its_own_end_pitch_and_its_ridge_across_the_dsm_slopes():
+    fit = S.fit_prism(hip_mesh(35.0), frame(hip_and_box), ["R1", "R2", "R3", "R4"], "hip")
+    assert fit.fitted["pitch"] == pytest.approx(25, abs=1.5) and fit.fitted["end_pitch"] == pytest.approx(50, abs=4)
+    assert fit.fitted["ridge_deg"] == pytest.approx(90, abs=1) and fit.after_m < fit.before_m

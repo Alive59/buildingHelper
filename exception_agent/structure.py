@@ -63,6 +63,8 @@ LINE_OFF_M = 0.3        # a ridge or step this far (plan) from where the DSM has
 LINE_GAIN_M = 0.03      # ... when moving it lowers the mean distance over the two faces by this
 MIN_LINE_M = 2.0        # ridges and steps shorter than this are not checked
 STEP_RISE_M = 0.5       # a border where the two faces stand this far apart in height is a step
+JOIN_STEP_M = 0.4       # two faces whose DSM planes stand this far apart along their border are separate prisms
+JOIN_FLAT_M = 0.15      # ... and faces whose planes differ less than this beside the border are one plane
 RANSAC_TRIES = 300
 SETTINGS = {"split_gain": "SPLIT_GAIN_M", "split_ratio": "SPLIT_RATIO", "part_off": "PART_OFF_M",
             "round_width": "ROUND_WIDTH_M", "shape_slack": "SHAPE_SLACK_M", "denoise": "DENOISE_M"}
@@ -782,6 +784,114 @@ def lines_of(model, building: dict) -> list:
 
 # --- prisms ---------------------------------------------------------------------------------
 
+# --- prisms from the DSM: faces joined by ridges and hips, separated by steps and valleys ------
+
+def face_plane(g: "Grid", name: str):
+    """The DSM plane under a face (robust fit on its tested cells); the mesh plane if too few cells."""
+    t = g.mask(name) & g.tested
+    if t.sum() < 8:
+        return g.plane(name)
+    x, y, z = g.f.X[t], g.f.Y[t], g.Zd[t]
+    c = _robust_lstsq(np.c_[x, y, np.ones_like(x)], z)
+    return (float(c[0]), float(c[1]), float(c[2]))
+
+
+def _grow(m: np.ndarray, k: int) -> np.ndarray:
+    _, ndimage = V._deps()
+    return ndimage.binary_dilation(m, np.ones((3, 3), bool), iterations=k)
+
+
+def _joint(g: "Grid", a: str, b: str, Pa, Pb) -> tuple[str, float] | None:
+    """How faces a and b meet in the DSM: ("ridge" | "plane" | "step" | "valley" | "bend", size), None when
+    they share no border of at least 1 m. A step is a jump of the DSM between neighbouring cells
+    across the border; otherwise the faces' DSM planes decide: each passing above the other face
+    is a ridge or hip, each below a valley, nearly the same a plane, one above and one below a bend
+    (the planes cross inside a face: one roof side folding into another of the same rise)."""
+    ma, mb = g.mask(a), g.mask(b)
+    Z = g.f.Z
+    ok = g.f.inside & np.isfinite(Z)
+    jumps = []
+    ny, nx = ma.shape
+    for di, dj in ((0, 1), (1, 0), (0, -1), (-1, 0)):
+        A = ma[max(0, -di):ny - max(0, di), max(0, -dj):nx - max(0, dj)]
+        B = mb[max(0, di):ny - max(0, -di), max(0, dj):nx - max(0, -dj)]
+        za = Z[max(0, -di):ny - max(0, di), max(0, -dj):nx - max(0, dj)]
+        zb = Z[max(0, di):ny - max(0, -di), max(0, dj):nx - max(0, -dj)]
+        oa = ok[max(0, -di):ny - max(0, di), max(0, -dj):nx - max(0, dj)]
+        ob = ok[max(0, di):ny - max(0, -di), max(0, dj):nx - max(0, -dj)]
+        m = A & B & oa & ob
+        jumps.append(np.abs(za[m] - zb[m]))
+    jumps = np.concatenate(jumps)
+    if len(jumps) * V.COARSE_M < 2.0:
+        return None
+    jump = float(np.median(jumps))
+    if jump >= JOIN_STEP_M:
+        return "step", jump
+    X, Y = g.f.X, g.f.Y
+    at = lambda P, m: P[0] * X[m] + P[1] * Y[m] + P[2]
+    ia, ib = ma & g.tested, mb & g.tested
+    if ia.sum() < 3 or ib.sum() < 3:
+        ia, ib = ma & ok, mb & ok
+    da = float(np.median(at(Pb, ia) - at(Pa, ia)))     # > 0: b's plane passes above face a
+    db = float(np.median(at(Pa, ib) - at(Pb, ib)))
+    if abs(da) < JOIN_FLAT_M and abs(db) < JOIN_FLAT_M:
+        return "plane", max(abs(da), abs(db))
+    if da > 0 and db > 0:
+        return "ridge", min(da, db)
+    if da < 0 and db < 0:
+        return "valley", min(-da, -db)
+    return "bend", min(abs(da), abs(db))
+
+
+def prism_groups(g: "Grid", min_area: float = 1.0) -> tuple[list[list[str]], dict]:
+    """The roof's faces grouped into prisms as the DSM shows them: faces meeting at a ridge or hip
+    (each plane passes above the other face) or lying in one plane are joined; a step or a valley
+    between them separates them. Returns the groups (largest first) and how each pair meets."""
+    names = [n for n in g.names if g.polygon(n).area >= min_area]
+    P = {n: face_plane(g, n) for n in names}
+    parent = {n: n for n in names}
+
+    def root(n):
+        while parent[n] != n:
+            parent[n] = parent[parent[n]]
+            n = parent[n]
+        return n
+
+    how = {}
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            j = _joint(g, a, b, P[a], P[b])
+            if j is None:
+                continue
+            how[(a, b)] = how[(b, a)] = j
+            if j[0] in ("ridge", "plane"):
+                parent[root(a)] = root(b)
+    out: dict = {}
+    for n in names:
+        out.setdefault(root(n), []).append(n)
+    area = lambda grp: sum(g.polygon(n).area for n in grp)
+    groups = sorted((sorted(v, key=lambda n: (len(n), n)) for v in out.values()), key=lambda v: -area(v))
+    return groups, how
+
+
+def ridge_axis(planes_shares, theta: float) -> float | None:
+    """The building direction (theta or theta + 90 deg, radians) the ridge runs along, read from the
+    DSM planes [(share, plane)]: across the direction the pitched planes rise in (share-weighted)."""
+    vx = vy = 0.0
+    for sh, p in planes_shares:
+        if V.pitch_of(p) < LEVEL_PRISM_DEG:
+            continue
+        ang = math.atan2(p[1], p[0])            # direction of rise in plan (x east, y north)
+        w = sh * math.tan(math.radians(V.pitch_of(p)))
+        vx += w * math.cos(2 * ang)
+        vy += w * math.sin(2 * ang)             # doubled angles: rising and falling the same axis
+    if vx == vy == 0.0:
+        return None
+    rise = 0.5 * math.atan2(vy, vx)
+    across = lambda a: abs(math.cos(rise - a))  # 1 when the ridge axis a is across the rise
+    return min((theta, theta + math.pi / 2), key=across)
+
+
 def _axes(theta: float):
     v = np.array([math.cos(theta), math.sin(theta)])      # along the ridge
     u = np.array([-math.sin(theta), math.cos(theta)])     # across it
@@ -828,13 +938,14 @@ def _robust_lstsq(F: np.ndarray, z: np.ndarray, rounds: int = 3) -> np.ndarray:
     return coef
 
 
-def prism_planes(kind: str, area, x, y, z, theta: float) -> tuple[list, dict] | None:
-    """The planes of a prism fitted to DSM cells (x, y, z) over `area`, and what was fitted."""
+def prism_planes(kind: str, area, x, y, z, theta: float, axis: float | None = None) -> tuple[list, dict] | None:
+    """The planes of a prism fitted to DSM cells (x, y, z) over `area`, and what was fitted. With
+    `axis` (radians) the ridge runs along it; otherwise along whichever building direction fits better."""
     if kind == "box":
         h = float(np.median(z))
         return [(0.0, 0.0, h)], {"height": h}
     best = None
-    for ang in (theta, theta + math.pi / 2):
+    for ang in ((axis,) if axis is not None else (theta, theta + math.pi / 2)):
         u, v = _axes(ang)
         pu, pv = x * u[0] + y * u[1], x * v[0] + y * v[1]
         ring = np.asarray(area.exterior.coords)[:, :2]
@@ -858,16 +969,22 @@ def prism_planes(kind: str, area, x, y, z, theta: float) -> tuple[list, dict] | 
             planes = [_lin(s, h - s * ur, u), _lin(-s, h + s * ur, u)]
             fitted = {"pitch": math.degrees(math.atan(s)), "ridge_height": float(h)}
         elif kind == "hip":
-            if (u1 - u0) > (v1 - v0):
+            if axis is None and (u1 - u0) > (v1 - v0):
                 continue            # the ridge runs along the long side: the other axis
-            d = np.minimum.reduce([pu - u0, u1 - pu, pv - v0, v1 - pv])
-            c = _robust_lstsq(np.c_[np.ones_like(d), d], z)
-            e0, s = float(c[0]), float(c[1])
-            if s <= 0:
+            # sides (across the ridge) and ends (along it) each with their own pitch, one eave height
+            du, dv = np.minimum(pu - u0, u1 - pu), np.minimum(pv - v0, v1 - pv)
+            e0, s, s2 = float(np.percentile(z, 10)), 0.4, 0.4
+            for _ in range(6):
+                side = e0 + s * du <= e0 + s2 * dv
+                c = _robust_lstsq(np.c_[np.ones_like(du), np.where(side, du, 0.0), np.where(side, 0.0, dv)], z)
+                e0, s, s2 = float(c[0]), float(c[1]), float(c[2])
+                if s <= 0 or s2 <= 0:
+                    break
+            if s <= 0 or s2 <= 0:
                 continue
-            planes = [_lin(s, e0 - s * u0, u), _lin(-s, e0 + s * u1, u), _lin(s, e0 - s * v0, v), _lin(-s, e0 + s * v1, v)]
-            fitted = {"pitch": math.degrees(math.atan(s)), "eave_height": e0,
-                      "ridge_height": float(e0 + s * min(u1 - u0, v1 - v0) / 2)}
+            planes = [_lin(s, e0 - s * u0, u), _lin(-s, e0 + s * u1, u), _lin(s2, e0 - s2 * v0, v), _lin(-s2, e0 + s2 * v1, v)]
+            fitted = {"pitch": math.degrees(math.atan(s)), "end_pitch": math.degrees(math.atan(s2)), "eave_height": e0,
+                      "ridge_height": float(e0 + s * (u1 - u0) / 2)}
         else:
             raise ValueError(f"unknown prism {kind!r}")
         P = np.asarray(planes)
@@ -913,14 +1030,32 @@ def fit_prism(rm: RoofMap, frame: V.Frame, sids: list[str], kind: str) -> PrismF
     if t.sum() < 12:
         raise ValueError("too few DSM cells under these surfaces to fit a prism")
     x, y, z = frame.X[t], frame.Y[t], g.Zd[t]
-    got = prism_planes(kind, area, x, y, z, frame.theta)
-    if got is None:
-        raise ValueError(f"no {kind} fits the DSM over these surfaces (its pitch would not be positive)")
-    planes, fitted = got
+    groups, how = prism_groups(g)
+    mine = [grp for grp in groups if set(grp) & set(sids)]
+    if len(mine) > 1:
+        cut = []
+        for a in mine[0]:
+            for grp in mine[1:]:
+                for b in grp:
+                    if a in sids and b in sids and (a, b) in how:
+                        k, size = how[(a, b)]
+                        cut.append(f"{a} / {b}: a {k} of {size:.2f} m" if k == "step" else f"{a} / {b}: a {k}")
+        raise ValueError("the faces named are more than one prism in the DSM (" + "; ".join(
+            "[" + ", ".join(grp) + "]" for grp in mine) + ")" + (f", separated at {'; '.join(cut[:4])}" if cut else "")
+            + ": fit one prism at a time")
+    if mine and set(mine[0]) - set(sids) and len(mine[0]) > len(sids):
+        rest = sorted(set(mine[0]) - set(sids))
+        raise ValueError(f"in the DSM this prism also holds {', '.join(rest)} (joined to the faces named by ridges, "
+                         f"hips or one plane): name all of {', '.join(mine[0])}")
     min_n = max(6, int(0.1 * len(z)))
     dp, lab = k_planes(x, y, z, MAX_PLANES, min_n, seed=zlib.crc32(",".join(sids).encode()))
     evidence = dsm_planes_text(dp, lab, x, y) if dp else "no plane"
     shares = sorted((((lab == k).mean(), dp[k]) for k in range(len(dp))), key=lambda r: -r[0]) if dp else []
+    axis = ridge_axis(shares, frame.theta) if kind in ("gable", "hip") else None
+    got = prism_planes(kind, area, x, y, z, frame.theta, axis)
+    if got is None:
+        raise ValueError(f"no {kind} fits the DSM over these surfaces (its pitch would not be positive)")
+    planes, fitted = got
     main = [(sh, p) for sh, p in shares if sh >= 0.25 and V.pitch_of(p) >= LEVEL_PRISM_DEG]
     if kind == "shed" and len(main) >= 2:
         az = [V.azimuth_of(p) for _, p in main[:2]]
