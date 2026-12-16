@@ -195,7 +195,10 @@ for a queue). Per building:
    hip, pyramid) are closed-form fits; every other kind is refined after its first fit (all its
    slopes, heights and line places moved together by Powell search, its lines kept). A more
    complex kind is listed only when its distance is at most 92 % of, and 0.002 m below, the best
-   simpler one. The LLM picks one of those
+   simpler one; only kinds whose face count lies between one less than the fewer
+   and one more than the more of the prism's mesh faces and DSM planes are listed (a hexagonal or
+   octagonal pyramid also needs that many outline corners). For the three largest prisms of several
+   faces a picture shows the mesh now and each listed kind built. The LLM picks one of those
    from the roof image; any other kind is refused. The faces are cut where the kind's planes meet,
    with steps where it has them; kept unless the mean
    distance over the area rises by more than 0.05 m (`--shape-slack`; a gable, hip or shed flatter than 5 deg is refused as a box; the DSM planes under the area are counted first, and a shed over two opposite slopes, a gable or hip over one plane, or a box over one pitched plane is refused, the count told to the LLM), a pass mark is lost or the

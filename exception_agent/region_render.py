@@ -437,7 +437,21 @@ def render_region(model: SurfaceModel, path: Path, *, faces: list[int] = (), ver
 
     if labels:
         _draw_labels(img, cam, labels, zbuf, bias)
-    write_rgb_png(img, Path(path))
+    if path is not None:
+        write_rgb_png(img, Path(path))
+    return img
+
+
+def tiles_png(tiles: list, path: Path, gap: int = 6) -> bool:
+    """Images of one size side by side, white gaps between, as one PNG."""
+    if not tiles:
+        return False
+    h, w = tiles[0].shape[:2]
+    out = np.full((h, len(tiles) * w + (len(tiles) - 1) * gap, 3), 255.0)
+    for i, t in enumerate(tiles):
+        out[:, i * (w + gap):i * (w + gap) + w] = t
+    write_rgb_png(out, Path(path))
+    return True
 
 
 def region_images(model: SurfaceModel, out_prefix: Path, *, faces=(), vertices=(), edges=(), labels=None,

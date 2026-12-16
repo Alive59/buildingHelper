@@ -690,6 +690,7 @@ LEFT_OUT = {22: "隅切屋根 corner-clipped: a clipped plan outline under gable
             27: "膜構造 membrane: free-form", 28: "その他 other", 9020: "不明 unknown"}
 BY_NAME = {k.name: k for k in KINDS}
 ALIASES = {"box": "flat", "monopitch": "shed", "jerkinhead": "half_hip", "half-hip": "half_hip", "hip_and_gable": "irimoya"}
+NGON = {"hex_pyramid": 6, "oct_pyramid": 8}
 STEPPED = ("lean_to", "overlap", "split_ridge", "asym_lean_to")
 LEVEL_DEG = 5.0         # a pitched kind fitted flatter than this is the flat kind
 COMPLEX_RATIO = 0.92    # a more complex kind is listed only when its distance is at most this share ...
@@ -751,13 +752,25 @@ def _pitches(info) -> list:
     return [v for k, v in info.items() if "pitch" in k and isinstance(v, float)]
 
 
-def rank(x, y, z, area, theta, axis=None, kinds=None, refine_top: int = 8):
+def faces_of(shape) -> int:
+    """Roof faces the shape makes: its distinct sloped or level planes (vertical walls not counted)."""
+    return len(_planes_of(shape))
+
+
+def corners_of(area, tol: float = 0.5) -> int:
+    return max(len(area.simplify(tol).exterior.coords) - 1, 3)
+
+
+def rank(x, y, z, area, theta, axis=None, kinds=None, refine_top: int = 8, faces: tuple | None = None):
     """Every kind fitted, closest to the DSM first, without the kinds that only copy a simpler one:
     a pitched kind fitted flatter than LEVEL_DEG, and a kind of a higher tier that is not clearly
     closer than the best kind of a lower tier. The `refine_top` closest first fits are refined
     (all their numbers moved together) before the rule is applied. [(kind, shape, info, distance)]."""
     first = []
+    corners = corners_of(area)
     for k in (kinds or KINDS):
+        if k.name in NGON and corners < NGON[k.name]:
+            continue                        # a hexagonal / octagonal pyramid needs that many outline corners
         r = fit_kind(k, x, y, z, area, theta, axis, refined=False)
         if r is not None:
             first.append((k, r[1]["distance_m"]))
@@ -770,7 +783,10 @@ def rank(x, y, z, area, theta, axis=None, kinds=None, refine_top: int = 8):
         shape, info = r
         if k.name != "flat" and _pitches(info) and max(_pitches(info)) < LEVEL_DEG:
             continue
-        fits.append((k, shape, info, info["distance_m"]))
+        n = faces_of(shape)
+        if faces is not None and not (faces[0] <= n <= faces[1]):
+            continue                        # the kind makes more or fewer faces than the prism has
+        fits.append((k, shape, {**info, "faces": n}, info["distance_m"]))
     out = []
     for k, shape, info, d in sorted(fits, key=lambda t: (t[0].tier, t[3])):
         simpler = [o[3] for o in out if o[0].tier < k.tier]

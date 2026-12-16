@@ -218,8 +218,11 @@ def test_fit_prism_makes_a_lopsided_gable_whole_and_a_second_fit_changes_nothing
 
 
 def test_a_kind_the_dsm_does_not_list_for_the_prism_is_refused(tmp_path):
-    outcome, steps, final = run(tmp_path, gable, [act("dismiss", diagnosis="leave the ridge"), act("fit_prism", surfaces=["R1", "R2"], by="box")], lopsided())
+    outcome, steps, final = run(tmp_path, gable, [act("dismiss", diagnosis="leave the ridge"), act("fit_prism", surfaces=["R1", "R2"], by="mansard")], lopsided())
     assert steps[1]["result"] == "rejected" and "not among the roof kinds" in str(steps[1])
+    assert "2 face(s) in the mesh, 2 plane(s) in its DSM, so kinds of 1 to 3 faces" in steps[1]["prompt"][1]["content"]
+    pics = [label for label, _ in steps[1]["images"] if label.startswith("Prism P1")]
+    assert pics and "the mesh now; gable" in pics[0]
     assert "gable (切妻屋根, code 1)" in steps[1]["prompt"][1]["content"]
     assert final.top_z_at(10, 2) == pytest.approx(5 + 2 * 0.40, abs=0.05)
 
@@ -361,3 +364,13 @@ def test_the_code_list_is_the_plateau_one():
     codes = sorted([k.code for k in K.KINDS] + list(K.LEFT_OUT))
     assert codes == list(range(1, 29)) + [9020]
     assert K.kind_of(7).jp == "入母屋屋根" and K.kind_of("box").name == "flat"
+
+
+def test_kinds_are_matched_to_the_faces_the_prism_has():
+    from exception_agent import roofkinds as K
+    X, Y = np.meshgrid(np.arange(0.125, 20, 0.25), np.arange(0.125, 12, 0.25))
+    x, y = X.ravel(), Y.ravel()
+    z = 5 + 0.3 * y + np.random.default_rng(2).normal(0, 0.03, x.size)          # one sloped plane
+    ranked = K.rank(x, y, z, shapely.box(0, 0, 20, 12), 0.0, faces=(1, 2))
+    assert ranked[0][0].name == "shed" and all(info["faces"] <= 2 for _, _, info, _ in ranked)
+    assert "hex_pyramid" not in [k.name for k, *_ in K.rank(x, y, z, shapely.box(0, 0, 20, 12), 0.0)]   # 4 corners

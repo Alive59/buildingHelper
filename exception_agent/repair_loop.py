@@ -586,6 +586,57 @@ class RepairHarness(Harness):
                             "shaded by slope with the light from the north-west):", str(path)))
         except Exception:
             pass
+        out += RepairHarness._kind_views(model, building, region, path)
+        return out
+
+    @staticmethod
+    def _kind_views(model: SurfaceModel, building: dict, region: Region, path: Path, most: int = 3) -> list:
+        """For the largest prisms of several faces: the mesh now and each listed roof kind built,
+        side by side, seen from the south-west, the prism's faces tinted."""
+        from .region_render import render_region, tiles_png
+        out = []
+        try:
+            frame, rm, g = S.state_of(model, building)
+            groups, _ = S.prism_groups(g)
+            shown = 0
+            for k, grp in enumerate(groups):
+                if shown >= most:
+                    break
+                if len(grp) < 2:
+                    continue
+                listed = S.kinds_for(g, grp)[:S.SHOW_KINDS]
+                if not listed:
+                    continue
+                area = S._shapely().union_all([g.polygon(n) for n in grp])
+                tiles, names = [], ["the mesh now"]
+
+                def tinted(m):
+                    import shapely
+                    V, F = np.asarray(m.V), np.asarray(m.F)
+                    tri = V[F]
+                    nz = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])[:, 2]
+                    c = tri.mean(axis=1)
+                    inside = shapely.contains_xy(area.buffer(-0.05), c[:, 0], c[:, 1])
+                    return [int(i) for i in np.nonzero(inside & (nz > 1e-9))[0]]
+
+                tiles.append(render_region(model, None, faces=tinted(model), view="oblique", size=320))
+                for kd, info, _ in listed:
+                    try:
+                        fit = S.fit_prism(rm, frame, list(grp), kd.name)
+                        cand = build_model(weld(fit.roofmap.to_mesh()), building["ground_z"])
+                    except Exception:
+                        continue
+                    tiles.append(render_region(cand, None, faces=tinted(cand), view="oblique", size=320))
+                    names.append(f"{kd.name} ({kd.jp}) {info['distance_m']:.2f} m")
+                if len(tiles) < 2:
+                    continue
+                shot = path.with_name(path.stem.replace("_nadir", "") + f"_kinds_P{k + 1}.png")
+                if tiles_png(tiles, shot):
+                    out.append((f"Prism P{k + 1} ({', '.join(grp)}, tinted) from the south-west, left to right: "
+                                + "; ".join(names) + ":", str(shot)))
+                    shown += 1
+        except Exception:
+            pass
         return out
 
     def _same_place(self, region: Region, dismissed: dict) -> bool:

@@ -992,7 +992,11 @@ def kinds_for(g: "Grid", sids: list[str]) -> list:
             shares = [((lab == k).mean(), dp[k]) for k in range(len(dp))] if dp else []
             axis = ridge_axis(shares, f.theta)
             mesh_m = g.distance(t)          # the mesh on the same cells as the kinds' distances
-            out = [(k, {**info, "mesh_m": mesh_m}, sc) for k, _, info, sc in K.rank(x, y, z, parts[0], f.theta, axis)]
+            nm = len(sids)                  # faces of the prism in the mesh, and planes of its DSM
+            nd = sum(1 for sh, _ in shares if sh >= 0.1) or 1
+            span = (max(1, min(nm, nd) - 1), max(nm, nd) + 1)
+            out = [(k, {**info, "mesh_m": mesh_m, "prism_faces": nm, "dsm_planes": nd, "faces_allowed": span}, sc)
+                   for k, _, info, sc in K.rank(x, y, z, parts[0], f.theta, axis, faces=span)]
     cache[key] = out
     return out
 
