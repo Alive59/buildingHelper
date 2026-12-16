@@ -559,7 +559,28 @@ class RepairHarness(Harness):
             mesh = rm.to_mesh()
         except RoofMapError as e:
             raise FixError(f"the roof could not be made again with this change ({e})") from e
-        return weld(mesh), notes, judged
+        mesh = weld(mesh)
+        gap = RepairHarness._lost_roof(model, mesh, building)
+        if gap:
+            raise FixError(gap)
+        return mesh, notes, judged
+
+    @staticmethod
+    def _lost_roof(model: SurfaceModel, mesh: Mesh, building: dict, slack_m2: float = 0.5) -> str | None:
+        """Why the edited roof would break the next steps, or None: read back from the new mesh, the
+        roof must still cover the footprint as before (a face steep enough to read as a wall leaves a
+        hole that every later rebuild from the roof would keep)."""
+        try:
+            fp = V.frame_of(building).footprint
+            shapely = S._shapely()
+            hole = lambda m: float(shapely.difference(fp, shapely.union_all([c.polygon for c in RoofMap.from_model(m).cells])).area)
+            before, after = hole(model), hole(build_model(mesh, building["ground_z"]))
+        except Exception:
+            return None
+        if after > before + slack_m2:
+            return (f"read back from the new mesh, {after - before:.1f} m2 of the footprint would have no roof face "
+                    "(a face steep enough to count as a wall): the edit is refused")
+        return None
 
     @staticmethod
     def _distance_after(candidate: Mesh, building: dict, mask) -> float | None:

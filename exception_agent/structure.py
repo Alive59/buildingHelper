@@ -1230,6 +1230,10 @@ def fit_prism(rm: RoofMap, frame: V.Frame, sids: list[str], kind: str) -> PrismF
         k = max(range(len(big)), key=lambda i: big[i][0].buffer(1e-3).intersection(q).area)
         big[k][0] = _snap(big[k][0].union(q))
     pieces = [(q, pl) for q, pl in big]
+    steep = [math.degrees(math.atan(math.hypot(pl[0], pl[1]))) for q, pl in pieces if q.area >= 0.5]
+    if steep and max(steep) > K.MAX_ROOF_DEG:
+        raise ValueError(f"this {rk.name} would have a face at {max(steep):.0f} deg, steeper than a roof "
+                         f"({K.MAX_ROOF_DEG:g} deg): a wall, which leaves a hole in the roof")
     out = V.copy_map(rm)
     out.cells = [c for c in out.cells if (c.source or c.id) not in sids]
     base = f"{kind[0].upper()}{sids[0]}"

@@ -692,6 +692,8 @@ BY_NAME = {k.name: k for k in KINDS}
 ALIASES = {"box": "flat", "monopitch": "shed", "jerkinhead": "half_hip", "half-hip": "half_hip", "hip_and_gable": "irimoya"}
 NGON = {"hex_pyramid": 6, "oct_pyramid": 8}
 STEPPED = ("lean_to", "overlap", "split_ridge", "asym_lean_to")
+MAX_ROOF_DEG = 60.0     # a kind whose roof has a face steeper than this over its area is not listed: that face
+                        # is a wall (the mesh reads faces past about 78 deg as walls, and leaves a hole in the roof)
 LEVEL_DEG = 5.0         # a pitched kind fitted flatter than this is the flat kind
 COMPLEX_RATIO = 0.92    # a more complex kind is listed only when its distance is at most this share ...
 COMPLEX_GAIN_M = 0.002  # ... and this much below the best simpler kind
@@ -783,6 +785,9 @@ def rank(x, y, z, area, theta, axis=None, kinds=None, refine_top: int = 8, faces
         shape, info = r
         if k.name != "flat" and _pitches(info) and max(_pitches(info)) < LEVEL_DEG:
             continue
+        steep = steepest(shape, x, y)
+        if steep > MAX_ROOF_DEG:
+            continue                        # one of its faces is a wall
         n = faces_of(shape)
         if faces is not None and not (faces[0] <= n <= faces[1]):
             continue                        # the kind makes more or fewer faces than the prism has
@@ -795,6 +800,19 @@ def rank(x, y, z, area, theta, axis=None, kinds=None, refine_top: int = 8, faces
         out.append((k, shape, info, d))
     # near-ties (within 5 mm) go to the kind with fewer planes
     return sorted(out, key=lambda t: (round(t[3] / 0.005), len(_planes_of(t[1])), t[3]))
+
+
+def steepest(shape, x, y, share: float = 0.02) -> float:
+    """The pitch (deg) of the steepest plane that is the roof over at least `share` of the points."""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    if len(x) == 0:
+        return 0.0
+    zs = shape.eval(x, y)
+    worst = 0.0
+    for pl in _planes_of(shape):
+        if float(np.mean(np.abs(pl.eval(x, y) - zs) < 1e-6)) >= share:
+            worst = max(worst, math.degrees(math.atan(math.hypot(pl.p[0], pl.p[1]))))
+    return worst
 
 
 def _planes_of(shape) -> list:

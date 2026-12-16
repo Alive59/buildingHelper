@@ -450,3 +450,32 @@ def test_the_next_prism_comes_only_after_the_first_is_done(tmp_path):
     p2 = [k for k, t in enumerate(titles) if t.startswith("Prism P2")]
     assert p1 and (not p2 or max(p1) < min(p2))
     assert any(s["region"]["kind"] == "prism" for s in steps)
+
+
+def test_a_roof_kind_with_a_face_steeper_than_a_roof_is_not_listed_or_built():
+    from exception_agent import roofkinds as K
+    x, y = np.meshgrid(np.linspace(0.1, 19.9, 60), np.linspace(0.1, 11.9, 40))
+    x, y = x.ravel(), y.ravel()
+    wall_end = K.Env([K.Plane(0.0, T25, 5.0), K.Plane(math.tan(math.radians(80)), 0.0, 5.0)])
+    assert K.steepest(wall_end, x, y) == pytest.approx(80, abs=0.5)
+    assert K.steepest(K.Plane(0.0, T25, 5.0), x, y) == pytest.approx(25, abs=0.5)
+    assert K.MAX_ROOF_DEG < 78
+
+
+def test_an_edit_whose_roof_would_not_read_back_whole_is_refused():
+    rm = lopsided()
+    building = {"footprint": FP, "ground_z": 0.0}
+    model = __import__("exception_agent.surfaces", fromlist=["build_model"]).build_model(rm.to_mesh(), 0.0)
+    f = frame(gable)
+    steep = RoofMap([Cell("R1", shapely.box(0, 0, 20, 7), (0.0, 0.40, 5.0), "R1"),
+                     Cell("R2", shapely.box(0, 7, 18, 12), (0.0, -0.56, 5.0 + 0.40 * 7 + 0.56 * 7), "R2"),
+                     Cell("R3", shapely.box(18, 7, 20, 12), (-math.tan(math.radians(82)), 0.0, 5.0 + 20 * math.tan(math.radians(82))), "R3")], 0.0)
+    import exception_agent.repair_loop as RL
+    orig = RL.V.frame_of
+    try:
+        RL.V.frame_of = lambda b: f
+        why = RepairHarness._lost_roof(model, steep.to_mesh(), building)
+        same = RepairHarness._lost_roof(model, rm.to_mesh(), building)
+    finally:
+        RL.V.frame_of = orig
+    assert why is not None and "no roof face" in why and same is None

@@ -647,7 +647,7 @@ def localize_lines(model: SurfaceModel, building: dict, th: GateThresholds, fit:
         a, b = o.names
         if a not in model.surfaces or b not in model.surfaces:
             continue
-        if inside is not None and a in inside and inside.get(a) == inside.get(b):
+        if inside is not None and (a in inside or b in inside):
             continue
         faces = list(model.surfaces[a].faces) + list(model.surfaces[b].faces)
         pl = model.surfaces[a]
@@ -704,14 +704,19 @@ def localize_parts(model: SurfaceModel, building: dict, th: GateThresholds, fit:
     frame, rm, g = st
     groups = [grp for grp in S.prism_groups(g)[0] if any(n in model.surfaces for n in grp)]
     lines = localize_lines(model, {**building, "refine_order": None}, th, fit)
-    out = []
+    out, taken = [], set()
     for k, grp in enumerate(groups):
         key = _part_key(g, grp)
         base = 1000.0 - 10.0 * k
         for r in lines:
-            if set(r.targets) <= set(grp):
+            # a prism's lines: between its own faces and on its outline (to a prism not yet taken, which
+            # comes later): its extent is set before its roof kind
+            if r.key not in taken and set(r.targets) & set(grp):
+                taken.add(r.key)
                 r.regime, r.severity = "parts", base + 5.0 + r.severity / (1.0 + r.severity)
                 r.title = f"Prism P{k + 1} ({', '.join(grp)}), its lines first: " + r.title
+                if not set(r.targets) <= set(grp):
+                    r.lines = r.lines + [f"This line is on the outline of P{k + 1}: it sets where P{k + 1} ends."]
                 r.data = {**(r.data or {}), "part": key}
                 out.append(r)
         if len(grp) >= 1:

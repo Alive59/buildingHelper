@@ -188,7 +188,10 @@ for a queue). Per building:
    Order `--refine-order parts` (default, LIAO 2026-12-16 "one part one time"): after underfit and the
    other failing sub-scores, one prism at a time, largest first: the lines between its own faces, then
    the prism itself (region `prism`, its listed kinds and the kind pictures for it alone), then the next
-   prism; a prism is done when its fit is kept, dismissed or set aside. Lines between prisms come last.
+   prism; a prism is done when its fit is kept, dismissed or set aside. A line on a prism's outline goes
+   with the first prism it touches, so a prism's extent is set before its roof kind. Kinds with a face
+   steeper than 60 deg are not listed or built, and an edit whose roof, read back from the new mesh,
+   leaves more of the footprint without a roof face is refused.
    `--refine-order regimes` is the earlier order (every line, then the whole roof's shape).
    (4) What other sub-scores still fail (geometry, position).
    (5) Shape consistency: one region for the whole roof, with the roof image and a nadir view of the
