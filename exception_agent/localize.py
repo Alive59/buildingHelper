@@ -711,24 +711,29 @@ def localize_shape(model: SurfaceModel, building: dict, th: GateThresholds, fit:
         area = sum(g.polygon(n).area for n in grp)
         apart = sorted({f"{how[(a_, b_)][0]} to {b_}" for a_ in grp for b_ in g.names
                         if b_ not in grp and (a_, b_) in how and how[(a_, b_)][0] in ("step", "valley", "bend")})
+        now = g.distance(np.isin(g.G, [g.code[n] for n in grp]) & g.tested)
+        ranked = S.kinds_for(g, grp)[:S.SHOW_KINDS]
+        kinds = "; ".join(f"{kd.name} ({kd.jp}, code {kd.code}) {info['distance_m']:.2f} m" for kd, info, _ in ranked)
         glines.append(f"- P{k + 1}: {', '.join(grp)} ({area:.0f} m2)" + (f"; apart from the rest by a {', a '.join(apart[:4])}"
-                                                                          if apart else ""))
+                                                                          if apart else "")
+                      + (f". Mesh now {now:.2f} m from the DSM; roof kinds fitted to its DSM, closest first: {kinds}"
+                         if ranked and now is not None else ""))
     gtext = (["Prisms the DSM shows (faces whose DSM planes meet at a ridge or hip, or lie in one plane, are one prism; "
               "a step, a valley or a bend between faces separates prisms):", *glines,
-              "fit_prism takes the faces of one of these prisms, all of them."] if glines else [])
+              "fit_prism takes the faces of one of these prisms, all of them, and one of the roof kinds listed for it "
+              "(params.by = its name); any other kind is refused. The distances are mean |DSM - roof| over the prism; "
+              "a more complex kind is listed above a simpler one only when it is clearly closer. Use the roof image to "
+              "choose among them, and dismiss when the mesh already is the right kind."] if glines else [])
     lines = [f"The building's outline runs at {a:.0f} deg and {a + 90:.0f} deg (clockwise from north); prisms are "
              "fitted along these two directions.",
              "Roof surfaces of the mesh (heights above the ground):", *rows,
              *([f"Mean distance between the whole roof and the DSM: {total:.2f} m."] if total is not None else []),
              *gtext,
              "Compare the roof image with the nadir view of the mesh (the same window; every face in its own colour "
-             "with its id). A building is made of a few prisms: gable (two roof sides of one pitch meeting at one straight "
-             "ridge), hip (two sides and two ends meeting at a ridge; the ends can be steeper), shed (one sloped side), box (one level roof). One side of a prism "
-             "is often cut into several mesh faces, so a prism can be one face or many: name every face that belongs "
-             "to it, however many, not only two (the prism list above gives them). Where the mesh breaks a prism that the roof image shows (a side cut "
-             "into faces of different pitch, a ridge that is not straight, a box roof with a tilted face), name its "
-             "faces and its kind with fit_prism; the harness reads the DSM planes under the faces named, refuses a "
-             "kind they contradict and runs the ridge across the direction those planes rise in. Faces whose pitch differs by a few degrees are usually one prism already. When "
+             "with its id). A building is made of a few prisms, each of one roof kind. Where the mesh breaks a prism "
+             "that the roof image shows (a side cut into faces of different pitch, a ridge that is not straight, a "
+             "missing hip end), name the prism's faces and one of its listed kinds with fit_prism; the harness runs "
+             "the ridge across the direction the DSM planes rise in. When "
              "every part of the roof is already a consistent prism, dismiss."]
     x0, y0, x1, y1 = frame.footprint.bounds
     return [Region(key=f"shape@{S._mesh_key(model)[:12]}", regime="shape", kind="shape_check", severity=1.0,

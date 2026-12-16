@@ -12,6 +12,9 @@ from .actions import RejectedOutput
 from .builder import GEOMETRY_SCHEMA
 from .local_fix import LOCAL_ACTIONS
 from .localize import Region
+from .roofkinds import KINDS as _KINDS
+
+_ROOF_KINDS = [k.name for k in _KINDS]
 
 FOOTPRINT_ACTIONS = ("clip_to_footprint", "extend_to_footprint")     # footprint_fix.py: act on the region's area
 SURFACE_ACTIONS = ("build_part", "replane_surface")                   # valid.py + roofmap.py: what the DSM proposes
@@ -26,7 +29,7 @@ PARAMS_SCHEMA = {
     "required": ["by", "surface", "surfaces", "faces", "also", "pitch_deg", "azimuth_deg", "height_m", "z_m",
                  "footprint_edge", "tolerance_m", "bounds"],
     "properties": {
-        "by": {"enum": ["patch", "stitch", "extend", "level", "plane", "gable", "hip", "shed", "box", None],
+        "by": {"enum": ["patch", "stitch", "extend", "level", "plane", "box", *_ROOF_KINDS, None],
                "description": "close_hole: how; build_part and replane_surface: which of the planes on offer; "
                               "fit_prism: the prism"},
         "surface": {"type": ["string", "null"], "description": "close_hole by extend: the bordering surface"},
@@ -92,9 +95,9 @@ ACTION_HELP = {
                   "magenta line). Kept when the mean distance to the DSM near the line falls as offered and the solid "
                   "stays closed."),
     "fit_prism": ("`params.surfaces`: every roof face that makes one prism, one or many (they must form one connected area). "
-                  '`params.by`: "gable", "hip", "shed" or "box". They are replaced by that prism fitted to the DSM over '
-                  "their area, along the building's directions: one pitch, one straight ridge, the faces cut where "
-                  "the prism's planes meet. Kept unless the mean distance to the DSM over that area rises by more than "
+                  '`params.by`: one of the roof kinds the region lists for that prism (PLATEAU roof types, by name). '
+                  "They are replaced by that kind fitted to the DSM over their area, along the building's directions, "
+                  "the faces cut where its planes meet. Kept unless the mean distance to the DSM over that area rises by more than "
                   "the region says, or the solid breaks."),
     "snap_wall": "`target`: a wall. `params.footprint_edge`: index k of the footprint edge whose line the wall moves to.",
     "straighten_wall": "`target`: a wall. Its plane becomes vertical through its centre.",
@@ -136,8 +139,8 @@ def parse_repair_action(raw: str) -> dict:
     if kind in LOCAL_ACTIONS + FOOTPRINT_ACTIONS + SURFACE_ACTIONS + STRUCTURE_ACTIONS:
         action["params"] = {**_EMPTY_PARAMS, **(action["params"] or {})}
         if kind == "fit_prism" and (not action["params"]["surfaces"]
-                                    or action["params"]["by"] not in ("gable", "hip", "shed", "box")):
-            raise RejectedOutput('fit_prism requires params.surfaces and params.by "gable", "hip", "shed" or "box"')
+                                    or action["params"]["by"] not in ("box", *_ROOF_KINDS)):
+            raise RejectedOutput("fit_prism requires params.surfaces and params.by, one of " + ", ".join(_ROOF_KINDS))
         if kind in _TARGET_ACTIONS and not action["target"]:
             raise RejectedOutput(f"{kind} requires target")
     return action

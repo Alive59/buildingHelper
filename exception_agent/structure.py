@@ -55,7 +55,6 @@ KEEP_GAIN = 0.5         # the built split must reach this share of the gain offe
 SHAPE_SLACK_M = 0.05    # a prism may raise the mean distance over its area by this much (0.15 m kept prisms that
                         # lost on the 12 Taito cases: case07 shed / gable, case09 gables, case03 shed)
 LEVEL_PRISM_DEG = 5.0   # a gable, hip or shed fitted flatter than this is a box: refused as that kind
-PRISMS = ("gable", "hip", "shed", "box")
 MAX_PLANES = 4          # a face is offered a split into at most this many DSM planes in one step
 MULTI_BETTER_M = 0.05   # ... more than two only when that leaves this much less distance than two
 ONE_PLANE_SHARE = 0.85  # the DSM under faces is "one plane" when one plane holds this share of its cells
@@ -210,7 +209,7 @@ def state_of(model, building: dict) -> tuple[V.Frame, RoofMap, Grid] | None:
     if _LAST.get("key") != key:
         rm = RoofMap.from_model(model)
         _LAST.clear()
-        _LAST.update(key=key, value=(frame, rm, Grid(frame, rm)), underfit=None, lines=None)
+        _LAST.update(key=key, value=(frame, rm, Grid(frame, rm)), underfit=None, lines=None, kinds={})
     return _LAST["value"]
 
 
@@ -904,17 +903,6 @@ def ridge_axis(planes_shares, theta: float) -> float | None:
     return min((theta, theta + math.pi / 2), key=across)
 
 
-def _axes(theta: float):
-    v = np.array([math.cos(theta), math.sin(theta)])      # along the ridge
-    u = np.array([-math.sin(theta), math.cos(theta)])     # across it
-    return u, v
-
-
-def _lin(coef_u: float, const: float, u: np.ndarray) -> tuple[float, float, float]:
-    """The plane z = const + coef_u * (u . p) as (a, b, c)."""
-    return (float(coef_u * u[0]), float(coef_u * u[1]), float(const))
-
-
 def _envelope(area, planes) -> list:
     """Pieces of `area` where each plane is the lowest: [(polygon, plane)]."""
     shapely = _shapely()
@@ -950,65 +938,6 @@ def _robust_lstsq(F: np.ndarray, z: np.ndarray, rounds: int = 3) -> np.ndarray:
     return coef
 
 
-def prism_planes(kind: str, area, x, y, z, theta: float, axis: float | None = None) -> tuple[list, dict] | None:
-    """The planes of a prism fitted to DSM cells (x, y, z) over `area`, and what was fitted. With
-    `axis` (radians) the ridge runs along it; otherwise along whichever building direction fits better."""
-    if kind == "box":
-        h = float(np.median(z))
-        return [(0.0, 0.0, h)], {"height": h}
-    best = None
-    for ang in ((axis,) if axis is not None else (theta, theta + math.pi / 2)):
-        u, v = _axes(ang)
-        pu, pv = x * u[0] + y * u[1], x * v[0] + y * v[1]
-        ring = np.asarray(area.exterior.coords)[:, :2]
-        ru, rv = ring @ u, ring @ v
-        u0, u1, v0, v1 = ru.min(), ru.max(), rv.min(), rv.max()
-        if kind == "shed":
-            c = _robust_lstsq(np.c_[np.ones_like(pu), pu], z)
-            planes = [_lin(c[1], c[0], u)]
-            fitted = {"pitch": math.degrees(math.atan(abs(c[1])))}
-        elif kind == "gable":
-            got = None
-            w = u1 - u0
-            for ur in np.linspace(u0 + 0.15 * w, u1 - 0.15 * w, 29):
-                c = _robust_lstsq(np.c_[np.ones_like(pu), -np.abs(pu - ur)], z)
-                e = float(np.abs(z - (c[0] - c[1] * np.abs(pu - ur))).mean())
-                if c[1] > 0 and (got is None or e < got[0]):
-                    got = (e, ur, c)
-            if got is None:
-                continue
-            _, ur, (h, s) = got
-            planes = [_lin(s, h - s * ur, u), _lin(-s, h + s * ur, u)]
-            fitted = {"pitch": math.degrees(math.atan(s)), "ridge_height": float(h)}
-        elif kind == "hip":
-            if axis is None and (u1 - u0) > (v1 - v0):
-                continue            # the ridge runs along the long side: the other axis
-            # sides (across the ridge) and ends (along it) each with their own pitch, one eave height
-            du, dv = np.minimum(pu - u0, u1 - pu), np.minimum(pv - v0, v1 - pv)
-            e0, s, s2 = float(np.percentile(z, 10)), 0.4, 0.4
-            for _ in range(6):
-                side = e0 + s * du <= e0 + s2 * dv
-                c = _robust_lstsq(np.c_[np.ones_like(du), np.where(side, du, 0.0), np.where(side, 0.0, dv)], z)
-                e0, s, s2 = float(c[0]), float(c[1]), float(c[2])
-                if s <= 0 or s2 <= 0:
-                    break
-            if s <= 0 or s2 <= 0:
-                continue
-            planes = [_lin(s, e0 - s * u0, u), _lin(-s, e0 + s * u1, u), _lin(s2, e0 - s2 * v0, v), _lin(-s2, e0 + s2 * v1, v)]
-            fitted = {"pitch": math.degrees(math.atan(s)), "end_pitch": math.degrees(math.atan(s2)), "eave_height": e0,
-                      "ridge_height": float(e0 + s * (u1 - u0) / 2)}
-        else:
-            raise ValueError(f"unknown prism {kind!r}")
-        P = np.asarray(planes)
-        zz = np.min(P[:, 0][None, :] * x[:, None] + P[:, 1][None, :] * y[:, None] + P[:, 2][None, :], axis=1)
-        e = float(np.abs(z - zz).mean())
-        if best is None or e < best[0]:
-            best = (e, planes, {**fitted, "ridge_deg": (90 - math.degrees(ang)) % 180})
-    if best is None:
-        return None
-    return best[1], best[2]
-
-
 @dataclass
 class PrismFit:
     kind: str
@@ -1021,9 +950,56 @@ class PrismFit:
     pieces: list
 
 
+def _same_planes_joined(pieces: list) -> list:
+    """Pieces of one plane that touch become one."""
+    shapely = _shapely()
+    out: list = []
+    for q, pl in pieces:
+        key = tuple(round(v, 4) for v in pl)
+        for item in out:
+            if item[2] == key and item[0].buffer(1e-3).intersects(q):
+                item[0] = _snap(shapely.union_all([item[0], q]))
+                break
+        else:
+            out.append([q, pl, key])
+    return [(q, pl) for q, pl, _ in out]
+
+
+SHOW_KINDS = 3          # roof kinds listed for each prism (the closest to the DSM after the tier cost)
+
+
+def kinds_for(g: "Grid", sids: list[str]) -> list:
+    """The roof kinds fitted to the DSM under one prism, best first (cached per mesh state):
+    [(kind, info, score)]."""
+    from . import roofkinds as K
+    key = (id(g.rm), tuple(sorted(sids)))
+    cache = _LAST.setdefault("kinds", {})
+    if key in cache:
+        return cache[key]
+    shapely = _shapely()
+    f = g.f
+    parts = _pieces(_snap(shapely.union_all([g.polygon(s) for s in sids])))
+    out = []
+    if len(parts) == 1:
+        inside = np.zeros(g.G.shape, bool)
+        for s in sids:
+            inside |= g.mask(s)
+        _, ndimage = V._deps()
+        t = ndimage.binary_erosion(inside, np.ones((3, 3), bool)) & f.inside & ~f.edge & np.isfinite(g.Zd)
+        if t.sum() >= 12:
+            x, y, z = f.X[t], f.Y[t], g.Zd[t]
+            dp, lab = k_planes(x, y, z, MAX_PLANES, max(6, int(0.1 * len(z))), seed=zlib.crc32(",".join(sids).encode()))
+            shares = [((lab == k).mean(), dp[k]) for k in range(len(dp))] if dp else []
+            axis = ridge_axis(shares, f.theta)
+            out = [(k, info, sc) for k, _, info, sc in K.rank(x, y, z, parts[0], f.theta, axis)]
+    cache[key] = out
+    return out
+
+
 def fit_prism(rm: RoofMap, frame: V.Frame, sids: list[str], kind: str) -> PrismFit:
-    if kind not in PRISMS:
-        raise ValueError(f"the prisms are {', '.join(PRISMS)}")
+    from . import roofkinds as K
+    rk = K.kind_of(kind)
+    kind = {"flat": "box"}.get(rk.name, rk.name)
     shapely = _shapely()
     g = Grid(frame, rm)
     missing = [s for s in sids if s not in g.code]
@@ -1063,11 +1039,11 @@ def fit_prism(rm: RoofMap, frame: V.Frame, sids: list[str], kind: str) -> PrismF
     dp, lab = k_planes(x, y, z, MAX_PLANES, min_n, seed=zlib.crc32(",".join(sids).encode()))
     evidence = dsm_planes_text(dp, lab, x, y) if dp else "no plane"
     shares = sorted((((lab == k).mean(), dp[k]) for k in range(len(dp))), key=lambda r: -r[0]) if dp else []
-    axis = ridge_axis(shares, frame.theta) if kind in ("gable", "hip") else None
-    got = prism_planes(kind, area, x, y, z, frame.theta, axis)
+    axis = ridge_axis(shares, frame.theta) if rk.ridge else None
+    got = K.fit_kind(rk, x, y, z, area, frame.theta, axis)
     if got is None:
-        raise ValueError(f"no {kind} fits the DSM over these surfaces (its pitch would not be positive)")
-    planes, fitted = got
+        raise ValueError(f"no {rk.name} ({rk.jp}) fits the DSM over these surfaces")
+    shape, fitted = got
     main = [(sh, p) for sh, p in shares if sh >= 0.25 and V.pitch_of(p) >= LEVEL_PRISM_DEG]
     if kind == "shed" and len(main) >= 2:
         az = [V.azimuth_of(p) for _, p in main[:2]]
@@ -1077,11 +1053,11 @@ def fit_prism(rm: RoofMap, frame: V.Frame, sids: list[str], kind: str) -> PrismF
         raise ValueError(f"the DSM under these faces is one plane ({evidence}): a shed or a box, not a {kind}")
     if kind == "box" and shares and shares[0][0] >= ONE_PLANE_SHARE and V.pitch_of(shares[0][1]) >= 2 * LEVEL_PRISM_DEG:
         raise ValueError(f"the DSM under these faces is one sloped plane ({evidence}): not a box")
-    fitted = {**fitted, "dsm": evidence}
+    fitted = {**fitted, "dsm": evidence, "code": rk.code}
     if kind != "box" and fitted.get("pitch", 90.0) < LEVEL_PRISM_DEG:
         raise ValueError(f"the DSM over these faces is level (a {kind} would have a pitch of {fitted['pitch']:.1f} deg): "
                          "that is a box, not a " + kind)
-    pieces = _envelope(area, planes)
+    pieces = _same_planes_joined(shape.pieces(area))
     # a sliver piece of the envelope (under 0.05 m2) goes to the piece it touches most
     big = [[q, pl] for q, pl in pieces if q.area >= 0.05]
     if not big:

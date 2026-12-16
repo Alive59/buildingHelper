@@ -217,10 +217,15 @@ def test_fit_prism_makes_a_lopsided_gable_whole_and_a_second_fit_changes_nothing
     assert final.top_z_at(10, 2) == pytest.approx(5 + 2 * T25, abs=0.05)
 
 
-def test_a_prism_that_fits_the_dsm_much_worse_is_rolled_back(tmp_path):
+def test_a_kind_the_dsm_does_not_list_for_the_prism_is_refused(tmp_path):
     outcome, steps, final = run(tmp_path, gable, [act("dismiss", diagnosis="leave the ridge"), act("fit_prism", surfaces=["R1", "R2"], by="box")], lopsided())
-    assert steps[1]["result"] == "rolled_back" and "ROLLED BACK" in outcome["summary"]
+    assert steps[1]["result"] == "rejected" and "not among the roof kinds" in str(steps[1])
+    assert "gable (切妻屋根, code 1)" in steps[1]["prompt"][1]["content"]
     assert final.top_z_at(10, 2) == pytest.approx(5 + 2 * 0.40, abs=0.05)
+
+
+def test_a_prism_that_fits_the_dsm_much_worse_fails_the_keep_rule():
+    assert S.why_not(0.09, 0.21, "fit_prism") is not None and S.why_not(0.09, 0.12, "fit_prism") is None
 
 
 def test_the_accept_all_yardstick_builds_the_splits_and_dismisses_the_shape(tmp_path):
@@ -326,3 +331,29 @@ def test_joins_do_not_chain_through_a_face_to_join_a_valley(monkeypatch):
     monkeypatch.setattr(S, "_joint", lambda g, a, b, Pa, Pb: kinds.get((a, b)))
     groups, how = S.prism_groups(S.Grid(frame(gable), rm))
     assert sorted(map(sorted, groups)) == [["R1"], ["R2", "R3"]]
+
+
+@pytest.mark.parametrize("name,truth", [
+    ("gable", lambda x, y: 5 + T25 * np.minimum(y, 12 - y)),
+    ("half_hip", lambda x, y: np.minimum(5 + T25 * np.minimum(y, 12 - y), 6.0 + T50 * np.minimum(x, 20 - x))),
+    ("gambrel", lambda x, y: np.where(np.minimum(y, 12 - y) < 3, 5 + T50 * np.minimum(y, 12 - y),
+                                      5 + T50 * 3 + 0.25 * (np.minimum(y, 12 - y) - 3))),
+    ("lean_to", lambda x, y: np.where(y < 7, 6 + 0.27 * y, 4 + 0.27 * (y - 7))),
+    ("sawtooth", lambda x, y: 5 + 0.58 * (y % 4)),
+    ("butterfly", lambda x, y: 7 - 0.18 * np.minimum(y, 12 - y)),
+])
+def test_the_roof_kinds_find_their_own_shape_first(name, truth):
+    from exception_agent import roofkinds as K
+    X, Y = np.meshgrid(np.arange(0.125, 20, 0.25), np.arange(0.125, 12, 0.25))
+    z = truth(X.ravel(), Y.ravel()) + np.random.default_rng(1).normal(0, 0.03, X.size)
+    ranked = K.rank(X.ravel(), Y.ravel(), z, shapely.box(0, 0, 20, 12), 0.0)
+    assert ranked[0][0].name == name and ranked[0][3] < 0.04
+    shape = ranked[0][1]
+    assert sum(q.area for q, _ in shape.pieces(shapely.box(0, 0, 20, 12))) == pytest.approx(240, abs=0.01)
+
+
+def test_the_code_list_is_the_plateau_one():
+    from exception_agent import roofkinds as K
+    codes = sorted([k.code for k in K.KINDS] + list(K.LEFT_OUT))
+    assert codes == list(range(1, 29)) + [9020]
+    assert K.kind_of(7).jp == "入母屋屋根" and K.kind_of("box").name == "flat"

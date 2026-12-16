@@ -182,13 +182,19 @@ for a queue). Per building:
    (4) What other sub-scores still fail (geometry, position).
    (5) Shape consistency: one region for the whole roof, with the roof image and a nadir view of the
    mesh in the same window (each face in its own colour with its id). The LLM names the faces that
-   make one prism (one face or many) and its kind, `fit_prism` with `params.surfaces` and `params.by` gable / hip / shed
-   / box, or dismisses when every part is a consistent prism. The prisms themselves come from the DSM: faces whose DSM planes meet at a ridge or hip (each
+   make one prism (one face or many) and its kind, `fit_prism` with `params.surfaces` and `params.by` (a listed roof kind), or dismisses when every part is a consistent prism. The prisms themselves come from the DSM: faces whose DSM planes meet at a ridge or hip (each
    plane passes above the other face) or lie in one plane are one prism; a step (the DSM jumps across
    the border by 0.4 m or more), a valley or a bend separates them. The list goes to the LLM, and
-   fit_prism takes all faces of one such prism and no others. The harness fits that prism to the DSM
-   over their area along the building's directions (one pitch, one straight ridge, which runs across the direction the DSM planes rise in; a hip
-   over the aligned rectangle around the area, its ends with their own pitch) and cuts the faces where its planes meet; kept unless the mean
+   fit_prism takes all faces of one such prism and no others. For each prism the harness fits every roof kind of the PLATEAU code list
+   (bldg:roofType, Building_roofType.xml) that is made of planes (`roofkinds.py`: gable, hip, pyramid,
+   flat, shed, half-hip, irimoya, shikoro, mansard, monitor, offset gable, lean-to, butterfly,
+   sawtooth, hexagonal and octagonal pyramid, M, offset gable with lean-to, split ridge, overlapping
+   slopes, gambrel; arch and dome as flat facets; left out: corner-clipped, shell, catenary,
+   membrane, other, unknown) along the building's directions, the ridge across the direction the
+   DSM planes rise in, and lists the three closest to the DSM (a more complex kind only when its
+   distance is at most 85 % of, and 0.005 m below, the best simpler one). The LLM picks one of those
+   from the roof image; any other kind is refused. The faces are cut where the kind's planes meet,
+   with steps where it has them; kept unless the mean
    distance over the area rises by more than 0.05 m (`--shape-slack`; a gable, hip or shed flatter than 5 deg is refused as a box; the DSM planes under the area are counted first, and a shed over two opposite slopes, a gable or hip over one plane, or a box over one pitched plane is refused, the count told to the LLM), a pass mark is lost or the
    solid breaks. `--split-gain` sets the 0.15 m of the split. `--llm accept` builds every split and
    dismisses the shape region. All numbers are my choice, not tuned on the 12 cases yet.
