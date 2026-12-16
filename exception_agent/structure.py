@@ -1158,10 +1158,15 @@ def kinds_for(g: "Grid", sids: list[str]) -> list:
             out = []
             for k, shape, info, sc in K.rank(x, y, z, parts[0], f.theta, axis, faces=span):
                 if level and k.name != "flat":
+                    # a level roof stays level: only a simple kind (shed, gable, hip, pyramid) that rises 1 m
+                    # or more over it may replace it, never a complex one (on case03 a lean-to and a sawtooth
+                    # over level faces each cost 0.02 of hidden BMQI while fitting the DSM much better)
+                    if k.tier > 1:
+                        continue
                     zz = shape.eval(x, y)
                     rise = float(np.subtract(*np.percentile(zz, [95, 5])))
                     if rise < LEVEL_RISE_M:
-                        continue        # a level roof stays level unless the kind rises 1 m or more over it
+                        continue
                 out.append((k, {**info, "mesh_m": mesh_m, "prism_faces": nm, "dsm_planes": nd, "faces_allowed": span}, sc))
     cache[key] = out
     return out

@@ -193,8 +193,8 @@ for a queue). Per building:
    steeper than 60 deg are not listed or built, and an edit whose roof, read back from the new mesh,
    leaves more of the footprint without a roof face is refused. A prism is known by its area: once
    done, a prism that covers half its area again is done too, whatever its faces are called now, and
-   lines touching it stay. A prism of level faces is offered only the flat kind unless a kind rises
-   1 m or more over it.
+   lines touching it stay. A prism of level faces is offered only the flat kind, or a simple kind
+   (shed, gable, hip, pyramid) that rises 1 m or more over it; never a complex kind.
    `--refine-order regimes` is the earlier order (every line, then the whole roof's shape).
    (4) What other sub-scores still fail (geometry, position).
    (5) Shape consistency: one region for the whole roof, with the roof image and a nadir view of the

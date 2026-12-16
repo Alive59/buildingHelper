@@ -482,6 +482,7 @@ def test_an_edit_whose_roof_would_not_read_back_whole_is_refused():
 
 
 def test_a_level_prism_stays_level_unless_its_dsm_rises_a_metre():
+    from exception_agent import roofkinds as K_
     gentle = lambda x, y: np.where(inside(x, y), 5.0 + 0.06 * y, 0.0)       # 0.7 m over 12 m
     steep = lambda x, y: np.where(inside(x, y), 5.0 + 0.20 * y, 0.0)        # 2.4 m over 12 m
     for truth, pitched in ((gentle, False), (steep, True)):
@@ -489,3 +490,4 @@ def test_a_level_prism_stays_level_unless_its_dsm_rises_a_metre():
         g = S.Grid(frame(truth), flat(5.4))
         names = [k.name for k, _, _ in S.kinds_for(g, ["R1"])]
         assert names and (names == ["flat"]) != pitched, names
+        assert all(K_.kind_of(n).tier == 1 for n in names)
