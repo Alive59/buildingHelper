@@ -25,8 +25,14 @@ def _shapely():
 # --- shapes ----------------------------------------------------------------------------------
 
 class Plane:
-    def __init__(self, a, b, c):
+    def __init__(self, a, b, c, uv=None):
         self.p = (float(a), float(b), float(c))
+        self.uv = uv            # (A, B, C, eu, ev) when made as z = A u + B v + C: refined in that form
+
+    def set_uv(self, A, B, C):
+        _, _, _, eu, ev = self.uv
+        self.uv = (A, B, C, eu, ev)
+        self.p = (float(A * eu[0] + B * ev[0]), float(A * eu[1] + B * ev[1]), float(C))
 
     def eval(self, x, y):
         a, b, c = self.p
@@ -116,7 +122,8 @@ class Ctx:
 
     def plane(self, A, B, C) -> Plane:
         """z = A u + B v + C as a plan plane."""
-        return Plane(A * self.eu[0] + B * self.ev[0], A * self.eu[1] + B * self.ev[1], C)
+        return Plane(A * self.eu[0] + B * self.ev[0], A * self.eu[1] + B * self.ev[1], C,
+                     uv=(float(A), float(B), float(C), self.eu, self.ev))
 
     def cut_u(self, k, left, right) -> Cut:
         return Cut(self.eu, k, left, right)
@@ -147,6 +154,71 @@ def lstsq(F, z, rounds=3):
 
 def err(shape, c: Ctx) -> float:
     return float(np.abs(c.z - shape.eval(c.x, c.y)).mean())
+
+
+def _parts(shape, planes, cuts):
+    if isinstance(shape, Plane):
+        if all(shape is not q for q in planes):
+            planes.append(shape)
+    elif isinstance(shape, Env):
+        for k in shape.kids:
+            _parts(k, planes, cuts)
+    elif isinstance(shape, Cut):
+        if all(shape is not q for q in cuts):
+            cuts.append(shape)
+        _parts(shape.left, planes, cuts)
+        _parts(shape.right, planes, cuts)
+
+
+def refine(shape, c: Ctx, maxfev: int = 1500) -> float:
+    """Every free number of the shape (each plane's slope along its own direction and its height,
+    each cut line's place) moved together to lower the mean |DSM - roof|, keeping the kind: planes
+    keep their direction, shared planes stay shared. Returns the distance after (in place)."""
+    from scipy.optimize import minimize
+    planes, cuts = [], []
+    _parts(shape, planes, cuts)
+    slots = []                                  # (object, field)
+    for q in planes:
+        if q.uv is not None:
+            A, B, C, _, _ = q.uv
+            if abs(A) > 1e-9:
+                slots.append((q, 0))
+            if abs(B) > 1e-9:
+                slots.append((q, 1))
+            slots.append((q, 2))
+        else:
+            slots.append((q, 3))                # a plane made in plan form: its height only
+    slots += [(k, 4) for k in cuts]
+
+    def get():
+        out = []
+        for o, f in slots:
+            out.append(o.uv[f] if f < 3 else (o.p[2] if f == 3 else o.d))
+        return np.array(out, float)
+
+    def put(vec):
+        for (o, f), v in zip(slots, vec):
+            if f < 3:
+                A, B, C, _, _ = o.uv
+                o.set_uv(*(v if i == f else w for i, w in enumerate((A, B, C))))
+            elif f == 3:
+                o.p = (o.p[0], o.p[1], float(v))
+            else:
+                o.d = float(v)
+
+    x0 = get()
+    e0 = err(shape, c)
+    if not slots:
+        return e0
+    # cut places in metres, slopes as they are: scale the first simplex step to each
+    step = np.array([0.4 if f == 4 else (0.3 if f in (2, 3) else 0.05) for _, f in slots])
+    res = minimize(lambda v: (put(x0 + v * step), err(shape, c))[1], np.zeros(len(x0)), method="Powell",
+                   options={"maxfev": maxfev, "xtol": 1e-3, "ftol": 1e-5})
+    if res.fun < e0:
+        put(x0 + res.x * step)
+        return float(res.fun)
+    put(x0)
+    return e0
 
 
 def _deg(s):
@@ -269,7 +341,7 @@ def fit_irimoya(c: Ctx):
         return None
     best = None
     L = c.v1 - c.v0
-    for f in (0.1, 0.15, 0.2, 0.25, 0.3, 0.35):
+    for f in np.linspace(0.05, 0.45, 17):
         dk = f * L
         end = c.dv < dk
         du, dv = c.du, c.dv
@@ -420,11 +492,14 @@ def _gable_on(c, m, lo, hi, along_v=False):
 
 
 def _step_at(shape: Cut, c: Ctx) -> float:
+    """How far apart the two sides of a cut stand on the cut line itself (median, m)."""
     n, d = shape.n, shape.d
-    m = np.abs(c.x * n[0] + c.y * n[1] - d) < 0.75
+    off = (c.x * n[0] + c.y * n[1] - d) / (n @ n)
+    m = np.abs(off) < 0.75
     if m.sum() < 3:
         return 0.0
-    return float(np.median(np.abs(shape.left.eval(c.x[m], c.y[m]) - shape.right.eval(c.x[m], c.y[m]))))
+    px, py = c.x[m] - off[m] * n[0], c.y[m] - off[m] * n[1]
+    return float(np.median(np.abs(shape.left.eval(px, py) - shape.right.eval(px, py))))
 
 
 def fit_lean_to(c: Ctx):
@@ -615,9 +690,10 @@ LEFT_OUT = {22: "隅切屋根 corner-clipped: a clipped plan outline under gable
             27: "膜構造 membrane: free-form", 28: "その他 other", 9020: "不明 unknown"}
 BY_NAME = {k.name: k for k in KINDS}
 ALIASES = {"box": "flat", "monopitch": "shed", "jerkinhead": "half_hip", "half-hip": "half_hip", "hip_and_gable": "irimoya"}
+STEPPED = ("lean_to", "overlap", "split_ridge", "asym_lean_to")
 LEVEL_DEG = 5.0         # a pitched kind fitted flatter than this is the flat kind
-COMPLEX_RATIO = 0.85    # a more complex kind is listed only when its distance is at most this share ...
-COMPLEX_GAIN_M = 0.005  # ... and this much below the best simpler kind
+COMPLEX_RATIO = 0.92    # a more complex kind is listed only when its distance is at most this share ...
+COMPLEX_GAIN_M = 0.002  # ... and this much below the best simpler kind
 
 
 def kind_of(name) -> Kind:
@@ -634,7 +710,7 @@ def kind_of(name) -> Kind:
     return BY_NAME[key]
 
 
-def fit_kind(kind: Kind, x, y, z, area, theta: float, axis: float | None = None):
+def fit_kind(kind: Kind, x, y, z, area, theta: float, axis: float | None = None, refined: bool = True):
     """The best fit of one kind over both building directions (or along `axis` for ridge kinds):
     (shape, info with 'ridge_deg' and 'distance_m') or None."""
     angs = (axis,) if (axis is not None and kind.ridge) else (theta, theta + math.pi / 2)
@@ -650,23 +726,47 @@ def fit_kind(kind: Kind, x, y, z, area, theta: float, axis: float | None = None)
         shape, info = r
         e = err(shape, c)
         if best is None or e < best[0]:
-            best = (e, shape, {**info, "ridge_deg": (90 - math.degrees(ang)) % 180, "distance_m": e})
+            best = (e, shape, {**info, "ridge_deg": (90 - math.degrees(ang)) % 180, "distance_m": e}, c)
+    if best is not None and refined:
+        import copy
+        e, shape, info, c = best
+        tuned = copy.deepcopy(shape)
+        e2 = refine(tuned, c)
+        # a kind defined by its step keeps it: refined into no step it would be another kind
+        if kind.name in STEPPED and isinstance(tuned, Cut) and _step_at(tuned, c) < 0.3:
+            tuned, e2 = shape, e
+        best = (e2, tuned, {**info, **_described(tuned, c), "distance_m": e2, "first_fit_m": e}, c)
     return (best[1], best[2]) if best else None
+
+
+def _described(shape, c: Ctx) -> dict:
+    """The refined planes' pitches (deg), for the record."""
+    planes, cuts = [], []
+    _parts(shape, planes, cuts)
+    return {"planes_deg": [round(math.degrees(math.atan(math.hypot(q.p[0], q.p[1]))), 1) for q in planes],
+            "cuts_m": [round(k.d, 2) for k in cuts]}
 
 
 def _pitches(info) -> list:
     return [v for k, v in info.items() if "pitch" in k and isinstance(v, float)]
 
 
-def rank(x, y, z, area, theta, axis=None, kinds=None):
+def rank(x, y, z, area, theta, axis=None, kinds=None, refine_top: int = 8):
     """Every kind fitted, closest to the DSM first, without the kinds that only copy a simpler one:
     a pitched kind fitted flatter than LEVEL_DEG, and a kind of a higher tier that is not clearly
-    closer than the best kind of a lower tier. [(kind, shape, info, distance)]."""
-    fits = []
+    closer than the best kind of a lower tier. The `refine_top` closest first fits are refined
+    (all their numbers moved together) before the rule is applied. [(kind, shape, info, distance)]."""
+    first = []
     for k in (kinds or KINDS):
-        r = fit_kind(k, x, y, z, area, theta, axis)
-        if r is None:
-            continue
+        r = fit_kind(k, x, y, z, area, theta, axis, refined=False)
+        if r is not None:
+            first.append((k, r[1]["distance_m"]))
+    first.sort(key=lambda t: t[1])
+    fits = []
+    for i, (k, _) in enumerate(first):
+        # the simple kinds are closed-form fits with their constraints (one pitch, one ridge); the
+        # others are refined: all their numbers moved together, the kind's lines kept
+        r = fit_kind(k, x, y, z, area, theta, axis, refined=(i < refine_top and k.tier > 1))
         shape, info = r
         if k.name != "flat" and _pitches(info) and max(_pitches(info)) < LEVEL_DEG:
             continue
@@ -677,4 +777,11 @@ def rank(x, y, z, area, theta, axis=None, kinds=None):
         if simpler and not (d <= COMPLEX_RATIO * min(simpler) and d <= min(simpler) - COMPLEX_GAIN_M):
             continue
         out.append((k, shape, info, d))
-    return sorted(out, key=lambda t: t[3])
+    # near-ties (within 5 mm) go to the kind with fewer planes
+    return sorted(out, key=lambda t: (round(t[3] / 0.005), len(_planes_of(t[1])), t[3]))
+
+
+def _planes_of(shape) -> list:
+    planes, cuts = [], []
+    _parts(shape, planes, cuts)
+    return planes

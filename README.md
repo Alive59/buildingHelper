@@ -191,8 +191,11 @@ for a queue). Per building:
    sawtooth, hexagonal and octagonal pyramid, M, offset gable with lean-to, split ridge, overlapping
    slopes, gambrel; arch and dome as flat facets; left out: corner-clipped, shell, catenary,
    membrane, other, unknown) along the building's directions, the ridge across the direction the
-   DSM planes rise in, and lists the three closest to the DSM (a more complex kind only when its
-   distance is at most 85 % of, and 0.005 m below, the best simpler one). The LLM picks one of those
+   DSM planes rise in, and lists the three closest to the DSM. The simple kinds (flat, shed, gable,
+   hip, pyramid) are closed-form fits; every other kind is refined after its first fit (all its
+   slopes, heights and line places moved together by Powell search, its lines kept). A more
+   complex kind is listed only when its distance is at most 92 % of, and 0.002 m below, the best
+   simpler one. The LLM picks one of those
    from the roof image; any other kind is refused. The faces are cut where the kind's planes meet,
    with steps where it has them; kept unless the mean
    distance over the area rises by more than 0.05 m (`--shape-slack`; a gable, hip or shed flatter than 5 deg is refused as a box; the DSM planes under the area are counted first, and a shed over two opposite slopes, a gable or hip over one plane, or a box over one pitched plane is refused, the count told to the LLM), a pass mark is lost or the

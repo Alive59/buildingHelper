@@ -341,6 +341,10 @@ def test_joins_do_not_chain_through_a_face_to_join_a_valley(monkeypatch):
     ("lean_to", lambda x, y: np.where(y < 7, 6 + 0.27 * y, 4 + 0.27 * (y - 7))),
     ("sawtooth", lambda x, y: 5 + 0.58 * (y % 4)),
     ("butterfly", lambda x, y: 7 - 0.18 * np.minimum(y, 12 - y)),
+    ("irimoya", lambda x, y: np.where(np.minimum(x, 20 - x) < 3, np.minimum(5 + T25 * np.minimum(y, 12 - y),
+                                                                          5 + 0.70 * np.minimum(x, 20 - x)),
+                                      5 + T25 * np.minimum(y, 12 - y))),
+    ("asym_gable", lambda x, y: np.minimum(5 + 0.36 * y, 5.5 + 0.84 * (12 - y))),
 ])
 def test_the_roof_kinds_find_their_own_shape_first(name, truth):
     from exception_agent import roofkinds as K
