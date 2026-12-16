@@ -858,6 +858,7 @@ def prism_groups(g: "Grid", min_area: float = 1.0) -> tuple[list[list[str]], dic
         return n
 
     how = {}
+    joins = []
     for i, a in enumerate(names):
         for b in names[i + 1:]:
             j = _joint(g, a, b, P[a], P[b])
@@ -865,7 +866,18 @@ def prism_groups(g: "Grid", min_area: float = 1.0) -> tuple[list[list[str]], dic
                 continue
             how[(a, b)] = how[(b, a)] = j
             if j[0] in ("ridge", "plane"):
-                parent[root(a)] = root(b)
+                joins.append((0 if j[0] == "plane" else 1, -j[1], a, b))
+    # join the clearest pairs first; never join two groups that hold a pair the DSM separates
+    # (a valley, step or bend between two of their faces), so joins do not chain through faces
+    members = {n: {n} for n in names}
+    for *_, a, b in sorted(joins):
+        ra, rb = root(a), root(b)
+        if ra == rb:
+            continue
+        if any(how.get((x, y), ("",))[0] in ("step", "valley", "bend") for x in members[ra] for y in members[rb]):
+            continue
+        parent[ra] = rb
+        members[rb] |= members.pop(ra)
     out: dict = {}
     for n in names:
         out.setdefault(root(n), []).append(n)

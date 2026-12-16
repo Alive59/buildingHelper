@@ -318,3 +318,11 @@ def test_a_hip_gets_its_own_end_pitch_and_its_ridge_across_the_dsm_slopes():
     fit = S.fit_prism(hip_mesh(35.0), frame(hip_and_box), ["R1", "R2", "R3", "R4"], "hip")
     assert fit.fitted["pitch"] == pytest.approx(25, abs=1.5) and fit.fitted["end_pitch"] == pytest.approx(50, abs=4)
     assert fit.fitted["ridge_deg"] == pytest.approx(90, abs=1) and fit.after_m < fit.before_m
+
+
+def test_joins_do_not_chain_through_a_face_to_join_a_valley(monkeypatch):
+    rm = RoofMap([Cell(n, shapely.box(k * 5, 0, k * 5 + 5, 12), (0.0, 0.0, 5.0), n) for k, n in enumerate(["R1", "R2", "R3"])], 0.0)
+    kinds = {("R1", "R2"): ("ridge", 0.5), ("R2", "R3"): ("ridge", 1.0), ("R1", "R3"): ("valley", 0.9)}
+    monkeypatch.setattr(S, "_joint", lambda g, a, b, Pa, Pb: kinds.get((a, b)))
+    groups, how = S.prism_groups(S.Grid(frame(gable), rm))
+    assert sorted(map(sorted, groups)) == [["R1"], ["R2", "R3"]]
