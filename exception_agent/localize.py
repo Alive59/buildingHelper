@@ -704,11 +704,20 @@ def localize_parts(model: SurfaceModel, building: dict, th: GateThresholds, fit:
     frame, rm, g = st
     groups = [grp for grp in S.prism_groups(g)[0] if any(n in model.surfaces for n in grp)]
     lines = localize_lines(model, {**building, "refine_order": None}, th, fit)
+    shapely = S._shapely()
+    done_area = shapely.union_all(list(building.get("parts_done") or [])) if building.get("parts_done") else None
+    areas = [shapely.union_all([g.polygon(n) for n in grp]) for grp in groups]
+    done = [done_area is not None and shapely.intersection(a, done_area).area >= 0.5 * a.area for a in areas]
+    faces_done = {n for grp, d in zip(groups, done) if d for n in grp}
     out, taken = [], set()
     for k, grp in enumerate(groups):
+        if done[k]:
+            continue            # a prism already done (kept, dismissed, set aside), whatever its faces are called now
         key = _part_key(g, grp)
         base = 1000.0 - 10.0 * k
         for r in lines:
+            if set(r.targets) & faces_done:
+                continue        # the outline of a prism that is done stays
             # a prism's lines: between its own faces and on its outline (to a prism not yet taken, which
             # comes later): its extent is set before its roof kind
             if r.key not in taken and set(r.targets) & set(grp):
@@ -808,6 +817,7 @@ def localize_shape(model: SurfaceModel, building: dict, th: GateThresholds, fit:
                  f"one roof kind, name all its faces and one of its listed kinds with fit_prism; when it already is the "
                  "right kind, dismiss."]
         return [Region(key=_part_key(g, grp), regime="parts", kind="prism", severity=1.0,
+                       shape=S._shapely().union_all([g.polygon(n) for n in grp]),
                        title=f"Prism P{only + 1} ({', '.join(grp)}): is it one whole prism of the right roof kind?",
                        lines=lines, targets=[n for n in grp if n in model.surfaces], actions=["fit_prism"],
                        labels={n: labels[n] for n in grp if n in labels}, bbox=(x0, y0, x1, y1),

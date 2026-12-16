@@ -1154,8 +1154,15 @@ def kinds_for(g: "Grid", sids: list[str]) -> list:
             nm = len(sids)                  # faces of the prism in the mesh, and planes of its DSM
             nd = sum(1 for sh, _ in shares if sh >= 0.1) or 1
             span = (max(1, min(nm, nd) - 1), max(nm, nd) + 1)
-            out = [(k, {**info, "mesh_m": mesh_m, "prism_faces": nm, "dsm_planes": nd, "faces_allowed": span}, sc)
-                   for k, _, info, sc in K.rank(x, y, z, parts[0], f.theta, axis, faces=span)]
+            level = all(V.pitch_of(g.plane(s)) < 3.0 for s in sids)
+            out = []
+            for k, shape, info, sc in K.rank(x, y, z, parts[0], f.theta, axis, faces=span):
+                if level and k.name != "flat":
+                    zz = shape.eval(x, y)
+                    rise = float(np.subtract(*np.percentile(zz, [95, 5])))
+                    if rise < LEVEL_RISE_M:
+                        continue        # a level roof stays level unless the kind rises 1 m or more over it
+                out.append((k, {**info, "mesh_m": mesh_m, "prism_faces": nm, "dsm_planes": nd, "faces_allowed": span}, sc))
     cache[key] = out
     return out
 

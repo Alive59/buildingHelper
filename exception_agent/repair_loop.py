@@ -225,7 +225,9 @@ class RepairHarness(Harness):
                         raise RejectedOutput("no region is open, so there is nothing to dismiss")
                     dismissed[region.key] = {"step": step, "regime": regime, "kind": region.kind,
                                              "title": region.title, "diagnosis": action["diagnosis"]}
-                    if regime in ("surfaces", "underfit", "lines", "parts") and region.shape is not None:
+                    if region.kind == "prism" and region.shape is not None:
+                        building["parts_done"].append(region.shape)    # dismissed: this prism is done
+                    elif regime in ("surfaces", "underfit", "lines", "parts") and region.shape is not None:
                         self._dismissed_places.append((step, region.shape, action["diagnosis"]))
                     digest.append(f"- step {step}: dismissed [{region.title}] as not a defect")
                     log["result"] = "dismissed"
@@ -310,8 +312,8 @@ class RepairHarness(Harness):
             counts[log["result"]] += 1
             digest.append(f"- step {step}: {label}" + (f" on [{region.title}]" if region else "")
                           + f" -> {verdict}; {change}")
-            if keep and region is not None and region.regime == "parts" and region.kind == "prism":
-                building["parts_done"].append(region.key)          # this prism is done: on to the next
+            if keep and region is not None and region.kind == "prism" and region.shape is not None:
+                building["parts_done"].append(region.shape)        # this prism is done: on to the next
             if keep:
                 current, report = candidate, after
                 provenance = "agent_rebuild" if kind == "rebuild_full" else (
@@ -380,17 +382,16 @@ class RepairHarness(Harness):
             except Exception as e:   # a localizer that fails on a broken mesh leaves its regime without regions
                 self.localizer_errors.append(f"{building.get('id')}: {regime}: {type(e).__name__}: {e}")
                 regions = []
-            done = set(building.get("parts_done") or ())
             for r in regions:
                 if r.key in dismissed:
-                    continue
-                if regime == "parts" and (r.data or {}).get("part") in done:
                     continue
                 if regime in ("surfaces", "underfit", "lines", "parts") and r.kind != "prism" and \
                         self._same_place(r, dismissed):
                     continue
                 if spent.get(r.key, 0) >= self.budget.max_tries_per_region:
                     set_aside.setdefault(r.key, r.title)
+                    if r.kind == "prism" and r.shape is not None:
+                        building.setdefault("parts_done", []).append(r.shape)    # set aside: done too
                     continue
                 found.append(r)
             if found:
