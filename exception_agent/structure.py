@@ -1041,7 +1041,7 @@ def fit_prism(rm: RoofMap, frame: V.Frame, sids: list[str], kind: str) -> PrismF
     evidence = dsm_planes_text(dp, lab, x, y) if dp else "no plane"
     shares = sorted((((lab == k).mean(), dp[k]) for k in range(len(dp))), key=lambda r: -r[0]) if dp else []
     axis = ridge_axis(shares, frame.theta) if rk.ridge else None
-    got = K.fit_kind(rk, x, y, z, area, frame.theta, axis)
+    got = K.fit_kind(rk, x, y, z, area, frame.theta, axis, refined=rk.tier > 1)   # as ranked and listed
     if got is None:
         raise ValueError(f"no {rk.name} ({rk.jp}) fits the DSM over these surfaces")
     shape, fitted = got
