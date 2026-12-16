@@ -177,10 +177,13 @@ for a queue). Per building:
    `split_surface` or `dismiss`; kept when the distance falls by half of what was offered, no pass mark
    is lost and the solid stays closed. (3) Ridge, hip, valley and step positions: where two faces share a
    border at least 2 m long, the ridge, hip or valley (the line where their DSM planes meet, in any
-   direction, so a hip line turned about one end is caught) or the step (the jump in DSM profiles
-   across a straight border, spread at most 0.5 m) is compared with the mesh line; 0.3 m to 3 m off in
+   direction, so a hip line turned about one end is caught) or the step (also where the mesh hardly steps but the two faces'
+   DSM planes are parallel and 0.3 m or more apart; profiles across the longest straight run of the
+   border, out to 3 m, each DSM cell going to the plane it is closer to; spread at most 0.5 m) is compared with the mesh line; 0.3 m to 3 m off in
    plan (farthest point of the mesh line) and 0.03 m better distance is offered as `move_line` or
-   `dismiss` (regime `lines`). Only the parts of the two faces next to their border change hands.
+   `dismiss` (regime `lines`). Only the parts of the two faces next to their border change hands. A level face stays
+   level unless its DSM plane rises 1 m across it; a face with under 2 m2 of DSM of its own takes the
+   plane of its DSM together with the strip it gains.
    `structure.find_lines(rm, frame, report)` lists every border checked and why nothing was offered.
    (4) What other sub-scores still fail (geometry, position).
    (5) Shape consistency: one region for the whole roof, with the roof image and a nadir view of the

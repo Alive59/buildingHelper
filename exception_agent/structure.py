@@ -62,6 +62,7 @@ LINE_OFF_M = 0.3        # a ridge or step this far (plan) from where the DSM has
 LINE_GAIN_M = 0.03      # ... when moving it lowers the mean distance over the two faces by this
 MIN_LINE_M = 2.0        # ridges and steps shorter than this are not checked
 LINE_FACE_M2 = 2.0      # a face needs this much DSM under it for its line to be checked
+LEVEL_RISE_M = 1.0      # a level face moved at a line stays level unless its DSM plane rises this much across it
 LINE_MAX_M = 3.0        # a line this far (plan) from the DSM's is not the same line: left alone
 STEP_RISE_M = 0.5       # a border where the two faces stand this far apart in height is a step
 JOIN_STEP_M = 0.4       # two faces whose DSM planes stand this far apart along their border are separate prisms
@@ -605,23 +606,52 @@ def find_underfit(rm: RoofMap, frame: V.Frame) -> list[Offer]:
 # --- ridge and step positions -----------------------------------------------------------------
 
 def _border(g: Grid, a: str, b: str):
-    """The border two faces share, as a straight segment: (p0, d, t0, t1, length), or None."""
-    shapely = _shapely()
-    common = g.polygon(a).boundary.intersection(g.polygon(b).buffer(1e-3))
-    segs = [np.asarray(gg.coords)[:, :2] for gg in shapely.get_parts(common) if gg.geom_type == "LineString"]
-    if not segs:
+    """The longest straight run of the border two faces share: (p0, d, t0, t1, length), or None."""
+    old = _shared(g, a, b)
+    if old is None:
         return None
-    length = float(sum(np.hypot(*np.diff(q, axis=0).T).sum() for q in segs))
+    best = None
+    for q in _coords(old):
+        q = np.asarray(q)
+        run = [q[0]]
+        for k in range(1, len(q)):
+            if len(run) >= 2:
+                u, w = run[-1] - run[0], q[k] - run[-1]
+                if np.hypot(*u) > 1e-6 and np.hypot(*w) > 1e-6 and \
+                        abs(u[0] * w[1] - u[1] * w[0]) / (np.hypot(*u) * np.hypot(*w)) > math.sin(math.radians(20)):
+                    if best is None or np.hypot(*(run[-1] - run[0])) > np.hypot(*(best[-1] - best[0])):
+                        best = list(run)
+                    run = [run[-1]]
+            run.append(q[k])
+        if best is None or np.hypot(*(run[-1] - run[0])) > np.hypot(*(best[-1] - best[0])):
+            best = list(run)
+    pts = np.asarray(best)
+    length = float(np.hypot(*(pts[-1] - pts[0])))
     if length < MIN_LINE_M:
         return None
-    pts = np.vstack(segs)
     c = pts.mean(axis=0)
-    _, _, vt = np.linalg.svd(pts - c)
-    d = vt[0]
+    d = (pts[-1] - pts[0]) / length
     tt = (pts - c) @ d
     if float(np.abs((pts - c) @ np.array([-d[1], d[0]])).max()) > 0.5:
-        return None            # not one straight border (an L-shaped meeting): left alone
+        return None
     return c, d, float(tt.min()), float(tt.max()), length
+
+
+def _dsm_plane(g: Grid, nm: str, extra=None):
+    """The plane of a face's own DSM cells (with `extra` cells), or None under LINE_FACE_M2. A level face
+    stays level (at its DSM median) unless the DSM plane rises 1 m or more across it."""
+    f = g.f
+    m = g.mask(nm) & g.tested
+    if extra is not None:
+        m = m | (extra & f.inside & ~f.edge & np.isfinite(g.Zd))
+    if m.sum() * f.C ** 2 < LINE_FACE_M2:
+        return None
+    pl = _fit(f.X[m], f.Y[m], g.Zd[m])
+    if V.pitch_of(g.plane(nm)) < 3.0:
+        zz = pl[0] * f.X[m] + pl[1] * f.Y[m]
+        if float(np.ptp(zz)) < LEVEL_RISE_M:
+            return np.array([0.0, 0.0, float(np.median(g.Zd[m]))])
+    return pl
 
 
 def _band_mask(g: Grid, names, c, d, t0, t1, half: float) -> np.ndarray:
@@ -660,15 +690,15 @@ def _ridge_offer(g: Grid, a: str, b: str, why: dict | None = None) -> Offer | No
     shapely = _shapely()
     P = {}
     for nm in (a, b):
-        m = g.mask(nm) & g.tested
-        if m.sum() * f.C ** 2 < LINE_FACE_M2:
+        pl = _dsm_plane(g, nm)
+        if pl is None:
             why["dropped"] = f"under {LINE_FACE_M2:g} m2 of DSM under {nm}"
             return None
-        P[nm] = (m, _fit(f.X[m], f.Y[m], g.Zd[m]))
+        P[nm] = (g.mask(nm) & g.tested, pl)
     (ma, Da), (mb, Db) = P[a], P[b]
     dd = np.array([Da[0] - Db[0], Da[1] - Db[1]])
-    if np.hypot(*dd) < math.tan(math.radians(5.0)) or min(V.pitch_of(Da), V.pitch_of(Db)) < 3.0:
-        why["dropped"] = "the two DSM planes are nearly parallel or level"
+    if np.hypot(*dd) < math.tan(math.radians(5.0)) or max(V.pitch_of(Da), V.pitch_of(Db)) < 3.0:
+        why["dropped"] = "the two DSM planes are nearly parallel or both level"
         return None
     z = lambda pl, m: pl[0] * f.X[m] + pl[1] * f.Y[m] + pl[2]
     sa = float(np.median(z(Db, ma) - z(Da, ma)))                     # b's DSM plane over a's cells
@@ -739,38 +769,48 @@ def _ridge_offer(g: Grid, a: str, b: str, why: dict | None = None) -> Offer | No
                  lines=old_l + new_l, names=[a, b])
 
 
-def _step_offer(g: Grid, a: str, b: str, seg) -> Offer | None:
-    """a stands higher than b along their border: where does the DSM height jump?"""
+def _step_offer(g: Grid, a: str, b: str, seg, Da, Db, why: dict | None = None) -> Offer | None:
+    """a stands higher than b along their border: where does the DSM step between their planes lie?
+    Across the border, profiles of the DSM out to LINE_MAX_M: each cell goes to the plane it is
+    closer to (a's or b's DSM plane), and the step is where the split agrees with most cells."""
+    why = {} if why is None else why
     f = g.f
     c, d, t0, t1, length = seg
     nrm = np.array([-d[1], d[0]])
     if (np.asarray(g.polygon(b).representative_point().coords[0]) - c) @ nrm < 0:
         nrm = -nrm                                                    # from a (high) toward b (low)
-    ss = np.arange(-2.0, 2.0001, f.C / 2)
+    ss = np.arange(-LINE_MAX_M - 0.5, LINE_MAX_M + 0.5001, f.C / 2)
     offs = []
-    for tt in np.linspace(t0 + 0.5, t1 - 0.5, max(3, int(length))):
+    for tt in np.linspace(t0 + 0.5, t1 - 0.5, max(3, int(length * 2))):
         q = c + tt * d
         px, py = q[0] + ss * nrm[0], q[1] + ss * nrm[1]
         j = np.clip(np.round((px - f.xc[0]) / f.C).astype(int), 0, f.nx - 1)
         i = np.clip(np.round((py - f.yc[0]) / f.C).astype(int), 0, f.ny - 1)
-        z = f.Z[i, j]
-        if not np.isfinite(z).all():
+        z, ok = f.Z[i, j], f.inside[i, j] & np.isfinite(f.Z[i, j])
+        za, zb = Da[0] * px + Da[1] * py + Da[2], Db[0] * px + Db[1] * py + Db[2]
+        if float(np.median(za - zb)) < 0.6 * STEP_RISE_M or ok.sum() < len(ss) // 2:
             continue
-        hi, lo = float(np.median(z[ss <= -0.75])), float(np.median(z[ss >= 0.75]))
-        if hi - lo < 0.6 * STEP_RISE_M:
+        on_a = np.abs(z - za) < np.abs(z - zb)
+        on_a, s_ok = on_a[ok], ss[ok]
+        score = np.cumsum(on_a) + (np.sum(~on_a) - np.cumsum(~on_a))  # a before the split, b after it
+        k = int(np.argmax(score))
+        if score[k] < 0.8 * len(s_ok) or k + 1 >= len(s_ok):
             continue
-        mid = (hi + lo) / 2
-        below = np.flatnonzero(z < mid)
-        k = int(below[0]) if len(below) else None
-        if k is None or k == 0:
-            continue
-        s1, s2, z1, z2 = ss[k - 1], ss[k], z[k - 1], z[k]
-        offs.append(float(s1 + (z1 - mid) / (z1 - z2) * (s2 - s1)) if z1 != z2 else float(s2))
+        offs.append(float((s_ok[k] + s_ok[k + 1]) / 2))
     if len(offs) < 3:
+        why["dropped"] = "the DSM shows no clear step here"
         return None
     off = float(np.median(offs))
     spread = float(np.subtract(*np.percentile(offs, [75, 25])))
-    if abs(off) < LINE_OFF_M or spread > 0.5:
+    why.update(off_m=round(off, 3), spread_m=round(spread, 3), length_m=round(length, 2), profiles=len(offs))
+    if spread > 0.5:
+        why["dropped"] = f"the DSM step wanders ({spread:.2f} m)"
+        return None
+    if abs(off) < LINE_OFF_M:
+        why["dropped"] = f"{abs(off):.2f} m off, under {LINE_OFF_M:g} m"
+        return None
+    if abs(off) > LINE_MAX_M:
+        why["dropped"] = f"{abs(off):.2f} m off, over {LINE_MAX_M:g} m: not the same line"
         return None
     shapely = _shapely()
     o = abs(off)
@@ -780,25 +820,47 @@ def _step_offer(g: Grid, a: str, b: str, seg) -> Offer | None:
     gain, lose = (a, b) if off > 0 else (b, a)
     piece = _snap(shapely.intersection(strip, g.polygon(lose)))
     if piece.is_empty or piece.area < 0.2:
+        why["dropped"] = "nothing to move"
         return None
     rm = V.copy_map(g.rm)
+    plane = tuple(g.plane(gain))
+    small = (g.mask(gain) & g.tested).sum() * f.C ** 2 < LINE_FACE_M2
+    if small:                                                         # the face gaining has too little DSM of its own:
+        extra = shapely.contains_xy(piece, f.X, f.Y)                  # it takes the plane of its DSM with the strip's
+        pl = _dsm_plane(g, gain, extra)
+        if pl is None:
+            why["dropped"] = f"too little DSM under {gain} and the strip"
+            return None
+        plane = plane_from(*pl)
+        for cl in rm.cells:
+            if (cl.source or cl.id) == gain:
+                cl.plane = plane
     try:
-        rm.cut(piece, g.plane(gain), f"{gain}.mv", scrap_w=V.SCRAP_W)
-    except RoofMapError:
+        rm.cut(piece, plane, f"{gain}.mv", scrap_w=V.SCRAP_W)
+    except RoofMapError as e:
+        why["dropped"] = f"error: {e}"
         return None
     for cl in rm.last_cut:
         cl.source = gain
     mask = _band_mask(g, (a, b), c, d, t0, t1, o + 0.75)
     after = Grid(f, rm)
     e0, e1 = g.distance(mask), after.distance(mask)
+    why.update(moved_m2=round(float(piece.area), 2), before_m=None if e0 is None else round(e0, 3),
+               after_m=None if e1 is None else round(e1, 3))
     if e0 is None or e1 is None or e0 - e1 < LINE_GAIN_M:
+        why["dropped"] = f"the distance near the line falls by under {LINE_GAIN_M:g} m"
         return None
     new_line = [tuple(A0 + off * nrm), tuple(A1 + off * nrm)]
     return Offer("line", a, rm, mask, e0, e1, float(piece.area), new_line,
-                 [{"polygon": piece, "plane": tuple(g.plane(gain)), "to": gain}], "step line", (e0 - e1) * length,
+                 [{"polygon": piece, "plane": plane, "to": gain}], "step line", (e0 - e1) * length,
                  notes=[f"the DSM height drops {o:.2f} m {'past' if off > 0 else 'before'} the mesh step, toward {b} "
-                        f"(median of {len(offs)} profiles across it, spread {spread:.2f} m)", f"{length:.1f} m long"],
+                        f"(median of {len(offs)} profiles across it, spread {spread:.2f} m)", f"{length:.1f} m long"]
+                 + ([f"{gain} has too little DSM of its own: it takes the plane of its DSM with the strip's"] if small else []),
                  lines=[[tuple(A0), tuple(A1)], new_line], names=[a, b])
+
+
+def f_ok(g: Grid) -> np.ndarray:
+    return g.f.inside & np.isfinite(g.Zd)
 
 
 def find_lines(rm: RoofMap, frame: V.Frame, report: list | None = None) -> list[Offer]:
@@ -822,22 +884,40 @@ def find_lines(rm: RoofMap, frame: V.Frame, report: list | None = None) -> list[
             mid = np.asarray(old.interpolate(0.5, normalized=True).coords[0])[:2]
             za = float(np.dot(g.plane(a)[:2], mid) + g.plane(a)[2])
             zb = float(np.dot(g.plane(b)[:2], mid) + g.plane(b)[2])
+            Pa, Pb = _dsm_plane(g, a), _dsm_plane(g, b)
+            for nm, pl, other in ((a, Pa, b), (b, Pb, a)):            # a face with too little DSM of its own:
+                if pl is None and (Pa if nm == b else Pb) is not None:  # its neighbour's plane, shifted to its cells
+                    base = Pb if nm == a else Pa
+                    m = g.mask(nm) & f_ok(g)
+                    if m.sum() >= 3:
+                        shift = float(np.median(g.Zd[m] - (base[0] * g.f.X[m] + base[1] * g.f.Y[m] + base[2])))
+                        if nm == a:
+                            Pa = np.array([base[0], base[1], base[2] + shift])
+                        else:
+                            Pb = np.array([base[0], base[1], base[2] + shift])
+            parallel, sep = False, 0.0
+            if Pa is not None and Pb is not None:
+                parallel = float(np.hypot(Pa[0] - Pb[0], Pa[1] - Pb[1])) < math.tan(math.radians(5.0))
+                sep = float(np.dot(Pa[:2] - Pb[:2], mid) + Pa[2] - Pb[2])
+            o = None
             try:
-                if abs(za - zb) >= STEP_RISE_M:
-                    why["kind"] = "step"
+                if abs(za - zb) >= STEP_RISE_M or (parallel and abs(sep) >= 0.6 * STEP_RISE_M):
+                    why["kind"] = "step" if abs(za - zb) >= STEP_RISE_M else "step in the DSM (planes parallel)"
                     seg = _border(g, a, b)
                     if seg is None:
-                        why["dropped"] = "not one straight border"
-                        o = None
+                        why["dropped"] = "no straight run of 2 m in the border"
+                    elif Pa is None or Pb is None:
+                        why["dropped"] = "too little DSM under both faces"
                     else:
-                        o = _step_offer(g, a, b, seg) if za > zb else _step_offer(g, b, a, seg)
-                        if o is None:
-                            why.setdefault("dropped", "the DSM step is where the mesh has it, or not clear")
-                    if o is None:
+                        hi = a if (sep > 0 if parallel else za > zb) else b
+                        lo = b if hi == a else a
+                        o = _step_offer(g, hi, lo, seg, Pa if hi == a else Pb, Pb if hi == a else Pa, why)
+                    if o is None and not parallel:
                         j = _joint(g, a, b, face_plane(g, a), face_plane(g, b))
                         if j is not None and j[0] in ("ridge", "valley"):
                             why.update(kind=f"step in the mesh, {j[0]} in the DSM")
-                            why.pop("dropped", None)
+                            for k in ("dropped", "off_m", "spread_m", "profiles", "moved_m2", "before_m", "after_m"):
+                                why.pop(k, None)
                             o = _ridge_offer(g, a, b, why)
                 else:
                     why["kind"] = "ridge"

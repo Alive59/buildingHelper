@@ -648,10 +648,11 @@ def localize_lines(model: SurfaceModel, building: dict, th: GateThresholds, fit:
         z = lambda x, y, sid: float(model.plane_z(sid, x, y) or 0.0)
         line3 = [np.array([[x, y, z(x, y, a)] for x, y in ln]) for ln in o.lines if len(ln) >= 2]
         if o.how == "ridge":
-            title = f"The ridge between {a} and {b} lies off where the DSM planes meet ({o.notes[0].split(' m')[0]} m)"
+            word = "valley" if "valley" in o.notes[0] else "ridge or hip"
+            title = f"The {word} between {a} and {b} lies off where the DSM planes meet ({o.notes[0].split(' m')[0]} m)"
             lines = [model.describe_surface(a), model.describe_surface(b),
-                     f"The ridge (or valley) between {a} and {b}, {o.notes[1]}: {o.notes[0]}. The first magenta line is "
-                     "the mesh ridge, the second the DSM's.",
+                     f"The {word} between {a} and {b}, {o.notes[1]}: {o.notes[0]}. The first magenta line is "
+                     f"the mesh's {word}, the second the DSM's.",
                      f"Offered: {a} and {b} take the planes of their own DSM cells and meet on the DSM's line. Mean "
                      f"distance near the ridge {o.before_m:.2f} m, {o.after_m:.2f} m after.",
                      "If the pictures show the ridge where the mesh has it (the DSM is shifted by trees or equipment), "
@@ -662,7 +663,8 @@ def localize_lines(model: SurfaceModel, building: dict, th: GateThresholds, fit:
                      f"The step (wall) between {a} and {b}, {o.notes[1]}: {o.notes[0]}. The first magenta line is the "
                      "mesh step, the second where the DSM has it.",
                      f"Offered: the step moves to the DSM's line; the strip between the two lines takes the plane of the "
-                     f"face it then belongs to. Mean distance near the step {o.before_m:.2f} m, {o.after_m:.2f} m after.",
+                     f"face it then belongs to. Mean distance near the step {o.before_m:.2f} m, {o.after_m:.2f} m after."
+                     + (f" {o.notes[2]}." if len(o.notes) > 2 else ""),
                      "If the pictures show the wall where the mesh has it, dismiss it."]
         x0 = min(p[0] for ln in o.lines for p in ln) - 1
         y0 = min(p[1] for ln in o.lines for p in ln) - 1

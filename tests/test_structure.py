@@ -289,11 +289,40 @@ def test_hip_lines_turned_about_one_end_are_moved_onto_the_dsm_lines_one_after_t
 def test_a_step_off_the_dsm_step_is_offered_a_move_onto_it():
     rm = RoofMap([Cell("R1", shapely.box(0, 0, 11, 12), (0, 0, 5.0), "R1"), Cell("R2", shapely.box(11, 0, 20, 12), (0, 0, 7.0), "R2")], 0.0)
     o, = S.find_lines(rm, frame(two_levels))
-    assert o.how == "step line" and "1.0" in o.notes[0]
+    assert o.how == "step line" and float(o.notes[0].split("drops ")[1].split(" m")[0]) == pytest.approx(1.0, abs=0.1)
     mesh = o.roofmap.to_mesh()
     assert mesh.top_z_at(11.5, 6) == pytest.approx(5.0, abs=0.01) and mesh.top_z_at(12.5, 6) == pytest.approx(7.0, abs=0.01)
     good = RoofMap([Cell("R1", shapely.box(0, 0, 12, 12), (0, 0, 5.0), "R1"), Cell("R2", shapely.box(12, 0, 20, 12), (0, 0, 7.0), "R2")], 0.0)
     assert S.find_lines(good, frame(two_levels)) == []
+
+
+def stepped_end(x, y):
+    """The gable with its west end standing 0.6 m lower: 5 m deep on the south side, 3 m on the north."""
+    return gable(x, y) - np.where(inside(x, y) & (((x < 5) & (y < 6)) | ((x < 3) & (y >= 6))), 0.6, 0.0)
+
+
+def smeared_end():
+    """The pipeline's mesh of it: on the south side the lower part runs 1 m too far east and stands only
+    0.4 m lower; on the north side it is a strip 0.6 m wide, tilted the wrong way."""
+    return RoofMap([Cell("S", shapely.box(6, 0, 20, 6), (0.0, T25, 5.0), "S"),
+                    Cell("SL", shapely.box(0, 0, 6, 6), (0.0, T25, 4.6), "SL"),
+                    Cell("N", shapely.box(0.6, 6, 20, 12), (0.0, -T25, 5.0 + 12 * T25), "N"),
+                    Cell("NL", shapely.box(0, 6, 0.6, 12), (0.3, -0.2, 6.0), "NL")], 0.0)
+
+
+def test_steps_between_parallel_planes_are_moved_to_the_dsm_step_also_when_the_mesh_hardly_steps():
+    f = frame(stepped_end)
+    report = []
+    offers = {tuple(sorted(o.names)): o for o in S.find_lines(smeared_end(), f, report)}
+    by = {tuple(r["faces"]): r for r in report}
+    assert by[("S", "SL")]["kind"].startswith("step in the DSM") and ("S", "SL") in offers
+    assert abs(by[("S", "SL")]["off_m"]) == pytest.approx(1.0, abs=0.15)
+    o = offers[("N", "NL")]
+    assert o.how == "step line" and "too little DSM" in o.notes[-1]
+    mesh = o.roofmap.to_mesh()
+    assert not sum(structure_defects(mesh).values())
+    for x, y in ((1.5, 9.0), (2.5, 8.0), (4.0, 9.0)):
+        assert mesh.top_z_at(x, y) == pytest.approx(float(stepped_end(np.array(x), np.array(y))), abs=0.1)
 
 
 def test_a_shed_over_two_opposite_slopes_and_a_gable_over_one_plane_are_refused():
