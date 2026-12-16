@@ -175,10 +175,13 @@ for a queue). Per building:
    they meet over it, fit it by the same margins is a rounded edge and is offered to them. The LLM sees
    the face and the line in the mesh pictures, the DSM close-up and the roof image, and answers
    `split_surface` or `dismiss`; kept when the distance falls by half of what was offered, no pass mark
-   is lost and the solid stays closed. (3) Ridge and step positions: where two faces share a straight
-   border at least 2 m long, the ridge (the line where their DSM planes meet) or the step (the jump in
-   DSM profiles across the border, spread at most 0.5 m) is compared with the mesh line; 0.3 m or more
-   off in plan and 0.03 m better distance is offered as `move_line` or `dismiss` (regime `lines`).
+   is lost and the solid stays closed. (3) Ridge, hip, valley and step positions: where two faces share a
+   border at least 2 m long, the ridge, hip or valley (the line where their DSM planes meet, in any
+   direction, so a hip line turned about one end is caught) or the step (the jump in DSM profiles
+   across a straight border, spread at most 0.5 m) is compared with the mesh line; 0.3 m to 3 m off in
+   plan (farthest point of the mesh line) and 0.03 m better distance is offered as `move_line` or
+   `dismiss` (regime `lines`). Only the parts of the two faces next to their border change hands.
+   `structure.find_lines(rm, frame, report)` lists every border checked and why nothing was offered.
    (4) What other sub-scores still fail (geometry, position).
    (5) Shape consistency: one region for the whole roof, with the roof image and a nadir view of the
    mesh in the same window (each face in its own colour with its id). The LLM names the faces that

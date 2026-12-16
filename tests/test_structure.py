@@ -261,6 +261,31 @@ def test_a_ridge_off_the_dsm_ridge_is_offered_a_move_onto_it():
     assert mesh.top_z_at(10, 6) == pytest.approx(5 + 6 * T25, abs=0.05)
 
 
+def skewed_hip():
+    """The hip as the pipeline might leave it: the west hip lines turned about the eave corners, meeting
+    at (3.5, 6) rather than (6, 6); the west face steeper so that the faces still meet."""
+    return RoofMap([Cell("S", shapely.Polygon([(0, 0), (20, 0), (14, 6), (3.5, 6)]), (0.0, T25, 5.0), "S"),
+                    Cell("N", shapely.Polygon([(0, 12), (3.5, 6), (14, 6), (20, 12)]), (0.0, -T25, 5.0 + 12 * T25), "N"),
+                    Cell("W", shapely.Polygon([(0, 0), (3.5, 6), (0, 12)]), (6 * T25 / 3.5, 0.0, 5.0), "W"),
+                    Cell("E", shapely.Polygon([(20, 0), (20, 12), (14, 6)]), (-T25, 0.0, 5.0 + 20 * T25), "E")], 0.0)
+
+
+def test_hip_lines_turned_about_one_end_are_moved_onto_the_dsm_lines_one_after_the_other():
+    f = frame(hip)
+    report = []
+    offers = S.find_lines(skewed_hip(), f, report)
+    assert sorted(tuple(sorted(o.names)) for o in offers) == [("N", "W"), ("S", "W")]
+    assert all(o.how == "ridge" and o.after_m < o.before_m - 0.1 for o in offers)
+    assert {tuple(r["faces"]) for r in report} >= {("N", "W"), ("S", "W"), ("E", "S"), ("E", "N"), ("N", "S")}
+    rm = offers[0].roofmap
+    rm, = [o.roofmap for o in S.find_lines(rm, f)]
+    assert S.find_lines(rm, f) == []
+    mesh = rm.to_mesh()
+    assert not sum(structure_defects(mesh).values())
+    for x, y in ((5.0, 4.0), (5.0, 8.0), (3.0, 6.0), (10.0, 6.0)):
+        assert mesh.top_z_at(x, y) == pytest.approx(float(hip(np.array(x), np.array(y))), abs=0.08)
+
+
 def test_a_step_off_the_dsm_step_is_offered_a_move_onto_it():
     rm = RoofMap([Cell("R1", shapely.box(0, 0, 11, 12), (0, 0, 5.0), "R1"), Cell("R2", shapely.box(11, 0, 20, 12), (0, 0, 7.0), "R2")], 0.0)
     o, = S.find_lines(rm, frame(two_levels))

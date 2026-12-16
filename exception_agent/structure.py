@@ -61,6 +61,8 @@ ONE_PLANE_SHARE = 0.85  # the DSM under faces is "one plane" when one plane hold
 LINE_OFF_M = 0.3        # a ridge or step this far (plan) from where the DSM has it is offered a move
 LINE_GAIN_M = 0.03      # ... when moving it lowers the mean distance over the two faces by this
 MIN_LINE_M = 2.0        # ridges and steps shorter than this are not checked
+LINE_FACE_M2 = 2.0      # a face needs this much DSM under it for its line to be checked
+LINE_MAX_M = 3.0        # a line this far (plan) from the DSM's is not the same line: left alone
 STEP_RISE_M = 0.5       # a border where the two faces stand this far apart in height is a step
 JOIN_STEP_M = 0.4       # two faces whose DSM planes stand this far apart along their border are separate prisms
 JOIN_FLAT_M = 0.15      # ... and faces whose planes differ less than this beside the border are one plane
@@ -633,35 +635,87 @@ def _band_mask(g: Grid, names, c, d, t0, t1, half: float) -> np.ndarray:
     return m & (along >= t0) & (along <= t1) & (np.abs(across) <= half) & f.inside & ~f.edge & np.isfinite(f.Z)
 
 
-def _ridge_offer(g: Grid, a: str, b: str, seg) -> Offer | None:
+def _shared(g: Grid, a: str, b: str):
+    """The border faces a and b share, as one geometry (lines), or None."""
+    shapely = _shapely()
+    common = g.polygon(a).boundary.intersection(g.polygon(b).buffer(1e-3))
+    parts = [q for q in shapely.get_parts(common) if q.geom_type == "LineString"]
+    if not parts:
+        return None
+    return shapely.line_merge(shapely.multilinestrings(parts)) if len(parts) > 1 else parts[0]
+
+
+def _coords(geom) -> list:
+    shapely = _shapely()
+    return [[tuple(map(float, p[:2])) for p in np.asarray(q.coords)] for q in shapely.get_parts(geom)
+            if q.geom_type == "LineString" and len(q.coords) >= 2]
+
+
+def _ridge_offer(g: Grid, a: str, b: str, why: dict | None = None) -> Offer | None:
+    """Two faces meeting at a ridge, hip or valley: their border moves to where their DSM planes meet.
+    Any direction: a hip line turned about one end is caught as well as a ridge shifted sideways. Only
+    the parts of a and b next to their border change hands; the outline of a and b together stays."""
+    why = {} if why is None else why
     f = g.f
-    c, d, t0, t1, length = seg
-    qa, qb = [], []
-    for nm, out in ((a, qa), (b, qb)):
+    shapely = _shapely()
+    P = {}
+    for nm in (a, b):
         m = g.mask(nm) & g.tested
-        if m.sum() * f.C ** 2 < MIN_PART_M2:
+        if m.sum() * f.C ** 2 < LINE_FACE_M2:
+            why["dropped"] = f"under {LINE_FACE_M2:g} m2 of DSM under {nm}"
             return None
-        out.append(_fit(f.X[m], f.Y[m], g.Zd[m]))
-    Da, Db = qa[0], qb[0]
+        P[nm] = (m, _fit(f.X[m], f.Y[m], g.Zd[m]))
+    (ma, Da), (mb, Db) = P[a], P[b]
     dd = np.array([Da[0] - Db[0], Da[1] - Db[1]])
     if np.hypot(*dd) < math.tan(math.radians(5.0)) or min(V.pitch_of(Da), V.pitch_of(Db)) < 3.0:
+        why["dropped"] = "the two DSM planes are nearly parallel or level"
         return None
-    ld = np.array([-dd[1], dd[0]]) / np.hypot(*dd)                    # the DSM ridge's direction
-    if abs(float(ld @ d)) < math.cos(math.radians(10.0)):
+    z = lambda pl, m: pl[0] * f.X[m] + pl[1] * f.Y[m] + pl[2]
+    sa = float(np.median(z(Db, ma) - z(Da, ma)))                     # b's DSM plane over a's cells
+    sb = float(np.median(z(Da, mb) - z(Db, mb)))
+    if sa > 0 and sb > 0:
+        low = True                                                    # a ridge or hip: the lower plane wins
+    elif sa < 0 and sb < 0:
+        low = False                                                   # a valley: the higher plane wins
+    else:
+        why["dropped"] = "the DSM planes neither meet in a ridge nor in a valley here"
         return None
-    p0 = -(Da[2] - Db[2]) * dd / (dd @ dd)                            # a point of the DSM ridge
-    # the mesh ridge's midpoint against the DSM ridge: distance in plan
-    dist = float(abs((c - p0) @ (dd / np.hypot(*dd))))
-    if dist < LINE_OFF_M:
+    p0 = -(Da[2] - Db[2]) * dd / (dd @ dd)                            # Da = Db on the line through p0, across dd
+    side_a = _halfplane(p0, -dd if low else dd)                       # where a's plane wins
+    old = _shared(g, a, b)
+    if old is None or old.length < MIN_LINE_M:
+        why["dropped"] = "shared border too short"
         return None
-    shapely = _shapely()
-    band = shapely.buffer(shapely.LineString([c + t0 * d, c + t1 * d]), dist + 0.75, cap_style="flat")
-    U = _snap(shapely.union(g.polygon(a), g.polygon(b)))
-    side_a = _halfplane(p0, dd if (np.asarray(g.polygon(a).representative_point().coords[0]) - p0) @ dd >= 0 else -dd)
-    new_a = _snap(shapely.union(shapely.difference(g.polygon(a), band), shapely.intersection(shapely.intersection(U, band), side_a)))
-    new_b = _snap(shapely.difference(U, new_a))
-    mask = _band_mask(g, (a, b), c, d, t0, t1, dist + 0.75)
+    A, B = g.polygon(a), g.polygon(b)
+    near = old.buffer(1e-2)
+    to_a = [q for q in _pieces(shapely.intersection(B, side_a)) if q.intersects(near)]
+    to_b = [q for q in _pieces(shapely.difference(A, side_a)) if q.intersects(near)]
+    moved = shapely.union_all(to_a + to_b) if (to_a or to_b) else None
+    if moved is None or moved.area < 0.2:
+        why["dropped"] = "the border already lies on the DSM planes' line"
+        return None
+    new_a = _snap(shapely.difference(shapely.union_all([A] + to_a), shapely.union_all(to_b) if to_b else shapely.Polygon()))
+    new_b = _snap(shapely.difference(shapely.union_all([B] + to_b), shapely.union_all(to_a) if to_a else shapely.Polygon()))
+    if new_a.is_empty or new_b.is_empty or new_a.area < 0.5 or new_b.area < 0.5:
+        why["dropped"] = "one face would vanish"
+        return None
+    common = new_a.boundary.intersection(new_b.buffer(1e-3))
+    if common.is_empty or common.length < 0.5:
+        why["dropped"] = "the faces would no longer meet"
+        return None
+    nd = dd / np.hypot(*dd)
+    off = float(max(abs((np.asarray(q)[:, :2] - p0) @ nd).max() for q in _coords(old)))   # old border to the DSM line
+    why.update(off_m=round(off, 3), length_m=round(float(old.length), 2), moved_m2=round(float(moved.area), 2))
+    if off < LINE_OFF_M:
+        why["dropped"] = f"{off:.2f} m off, under {LINE_OFF_M:g} m"
+        return None
+    if off > LINE_MAX_M:
+        why["dropped"] = f"{off:.2f} m off, over {LINE_MAX_M:g} m: not the same line"
+        return None
+    inn = shapely.contains_xy(moved.buffer(0.75), f.X, f.Y)
+    mask = (g.mask(a) | g.mask(b)) & inn & f.inside & ~f.edge & np.isfinite(f.Z)
     if mask.sum() < 6:
+        why["dropped"] = "too few DSM cells near the line"
         return None
     rm = V.copy_map(g.rm)
     rm.cells = [cl for cl in rm.cells if (cl.source or cl.id) not in (a, b)]
@@ -672,13 +726,17 @@ def _ridge_offer(g: Grid, a: str, b: str, seg) -> Offer | None:
             pieces.append({"polygon": q, "plane": plane_from(*pl), "to": nm})
     after = Grid(f, rm)
     e0, e1 = g.distance(mask), after.distance(mask)
+    why.update(before_m=None if e0 is None else round(e0, 3), after_m=None if e1 is None else round(e1, 3))
     if e0 is None or e1 is None or e0 - e1 < LINE_GAIN_M:
+        why["dropped"] = f"the distance near the line falls by under {LINE_GAIN_M:g} m"
         return None
-    dl = _clip_line(U, p0, ld)
-    return Offer("line", a, rm, mask, e0, e1, float(U.area), dl, pieces, "ridge", (e0 - e1) * length,
-                 notes=[f"{dist:.2f} m in plan between the mesh ridge and the line where the DSM planes of {a} and {b} meet",
-                        f"{length:.1f} m long"],
-                 lines=[[tuple(c + t0 * d), tuple(c + t1 * d)]] + ([dl] if dl else []), names=[a, b])
+    kind = "ridge or hip" if low else "valley"
+    old_l, new_l = _coords(old), _coords(common)
+    return Offer("line", a, rm, mask, e0, e1, float(moved.area), new_l[0] if new_l else [], pieces, "ridge",
+                 (e0 - e1) * float(old.length),
+                 notes=[f"{off:.2f} m in plan, at most, between the mesh's {kind} and the line where the DSM planes of "
+                        f"{a} and {b} meet", f"{old.length:.1f} m long"],
+                 lines=old_l + new_l, names=[a, b])
 
 
 def _step_offer(g: Grid, a: str, b: str, seg) -> Offer | None:
@@ -743,8 +801,9 @@ def _step_offer(g: Grid, a: str, b: str, seg) -> Offer | None:
                  lines=[[tuple(A0), tuple(A1)], new_line], names=[a, b])
 
 
-def find_lines(rm: RoofMap, frame: V.Frame) -> list[Offer]:
-    """Ridges and steps between two faces whose position in plan is off where the DSM has it."""
+def find_lines(rm: RoofMap, frame: V.Frame, report: list | None = None) -> list[Offer]:
+    """Ridges, hips, valleys and steps between two faces whose position in plan is off where the DSM has
+    them. With `report`, one entry per border checked: what was measured and why nothing was offered."""
     g = Grid(frame, rm)
     out, seen = [], set()
     for a in g.names:
@@ -753,21 +812,41 @@ def find_lines(rm: RoofMap, frame: V.Frame) -> list[Offer]:
             if key in seen:
                 continue
             seen.add(key)
-            seg = _border(g, a, b)
-            if seg is None:
+            why = {"faces": list(key)}
+            if report is not None:
+                report.append(why)
+            old = _shared(g, a, b)
+            if old is None or old.length < MIN_LINE_M:
+                why["dropped"] = "shared border too short"
                 continue
-            c, d, t0, t1, _ = seg
-            mid = c + 0.5 * (t0 + t1) * d
+            mid = np.asarray(old.interpolate(0.5, normalized=True).coords[0])[:2]
             za = float(np.dot(g.plane(a)[:2], mid) + g.plane(a)[2])
             zb = float(np.dot(g.plane(b)[:2], mid) + g.plane(b)[2])
             try:
                 if abs(za - zb) >= STEP_RISE_M:
-                    o = _step_offer(g, a, b, seg) if za > zb else _step_offer(g, b, a, seg)
+                    why["kind"] = "step"
+                    seg = _border(g, a, b)
+                    if seg is None:
+                        why["dropped"] = "not one straight border"
+                        o = None
+                    else:
+                        o = _step_offer(g, a, b, seg) if za > zb else _step_offer(g, b, a, seg)
+                        if o is None:
+                            why.setdefault("dropped", "the DSM step is where the mesh has it, or not clear")
+                    if o is None:
+                        j = _joint(g, a, b, face_plane(g, a), face_plane(g, b))
+                        if j is not None and j[0] in ("ridge", "valley"):
+                            why.update(kind=f"step in the mesh, {j[0]} in the DSM")
+                            why.pop("dropped", None)
+                            o = _ridge_offer(g, a, b, why)
                 else:
-                    o = _ridge_offer(g, a, b, seg)
-            except (RoofMapError, ValueError):
+                    why["kind"] = "ridge"
+                    o = _ridge_offer(g, a, b, why)
+            except (RoofMapError, ValueError) as e:
+                why["dropped"] = f"error: {e}"
                 o = None
             if o is not None:
+                why["offered"] = True
                 out.append(o)
     return sorted(out, key=lambda o: -o.severity)
 
