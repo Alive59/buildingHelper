@@ -44,6 +44,10 @@ class RepairBudget:
     # "structure" = underfit faces, then shape consistency (structure.py); "surfaces" = the surfaces regime
     # (valid surfaces in the DSM: build parts the mesh lacks, valid.py); "off" = neither.
     refine: str = "structure"
+    # In what order the structure stages go (LIAO, 2026-12-16: "one part one time"): "parts" = prism by prism,
+    # largest first, the lines inside a prism first and then its roof kind, before the next prism (lines
+    # between prisms after the last); "regimes" = every line first, then the whole roof's shape.
+    refine_order: str = "parts"
 
 
 @dataclass(frozen=True)

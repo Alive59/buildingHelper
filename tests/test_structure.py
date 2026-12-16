@@ -193,7 +193,7 @@ def run(tmp_path, truth, script, start, llm=None, **budget):
 
 def test_the_loop_splits_an_underfit_face_then_asks_about_the_shape(tmp_path):
     outcome, steps, final = run(tmp_path, gable, [act("split_surface"), act("dismiss", diagnosis="one whole gable")],
-                                flat(7.8))
+                                flat(7.8), refine_order="regimes")
     assert [s["regime"] for s in steps] == ["underfit", "shape"]
     assert [s["result"] for s in steps] == ["kept", "dismissed"]
     assert steps[0]["region"]["kind"] == "underfit_split" and steps[0]["structure"]["after_m_built"] < 0.05
@@ -211,7 +211,7 @@ def test_the_loop_splits_an_underfit_face_then_asks_about_the_shape(tmp_path):
 def test_fit_prism_makes_a_lopsided_gable_whole_and_a_second_fit_changes_nothing(tmp_path):
     script = [act("dismiss", diagnosis="leave the ridge"), act("fit_prism", surfaces=["R1", "R2"], by="gable"),
               act("fit_prism", surfaces=["G1.1", "G1.2"], by="gable"), act("dismiss", diagnosis="one gable")]
-    outcome, steps, final = run(tmp_path, gable, script, lopsided())
+    outcome, steps, final = run(tmp_path, gable, script, lopsided(), refine_order="regimes")
     assert steps[0]["regime"] == "lines" and steps[1]["regime"] == "shape" and steps[1]["result"] == "kept"
     assert final.top_z_at(10, 6) == pytest.approx(5 + 6 * T25, abs=0.05)
     assert final.top_z_at(10, 2) == pytest.approx(5 + 2 * T25, abs=0.05)
@@ -335,7 +335,8 @@ def test_a_shed_over_two_opposite_slopes_and_a_gable_over_one_plane_are_refused(
 
 
 def test_the_loop_moves_a_ridge_before_it_asks_about_the_shape(tmp_path):
-    outcome, steps, final = run(tmp_path, gable, [act("move_line"), act("dismiss", diagnosis="one gable")], lopsided())
+    outcome, steps, final = run(tmp_path, gable, [act("move_line"), act("dismiss", diagnosis="one gable")], lopsided(),
+                                refine_order="regimes")
     assert [s["regime"] for s in steps] == ["lines", "shape"] and steps[0]["result"] == "kept"
     assert steps[0]["region"]["kind"] == "ridge_offset" and "lines regime" in steps[0]["prompt"][0]["content"]
     assert final.top_z_at(10, 6) == pytest.approx(5 + 6 * T25, abs=0.05)
@@ -428,3 +429,24 @@ def test_kinds_are_matched_to_the_faces_the_prism_has():
     ranked = K.rank(x, y, z, shapely.box(0, 0, 20, 12), 0.0, faces=(1, 2))
     assert ranked[0][0].name == "shed" and all(info["faces"] <= 2 for _, _, info, _ in ranked)
     assert "hex_pyramid" not in [k.name for k, *_ in K.rank(x, y, z, shapely.box(0, 0, 20, 12), 0.0)]   # 4 corners
+
+
+def test_one_prism_at_a_time_its_lines_then_its_kind_then_the_next_prism(tmp_path):
+    script = [act("move_line"), act("fit_prism", surfaces=["R1", "R2"], by="gable"), act("dismiss", diagnosis="x"),
+              act("dismiss", diagnosis="y")]
+    outcome, steps, final = run(tmp_path, gable, script, lopsided())
+    assert [s["regime"] for s in steps][:2] == ["parts", "parts"]
+    assert steps[0]["region"]["kind"] == "ridge_offset" and steps[0]["region"]["title"].startswith("Prism P1 (R1, R2), its lines first")
+    assert steps[1]["region"]["kind"] == "prism" and "already are this gable" in steps[1]["error"]
+    assert "This step is about P1 alone" in steps[1]["prompt"][1]["content"]
+    assert steps[2]["result"] == "dismissed" and len(steps) == 3      # the prism is done: nothing left
+    assert final.top_z_at(10, 6) == pytest.approx(5 + 6 * T25, abs=0.05)
+
+
+def test_the_next_prism_comes_only_after_the_first_is_done(tmp_path):
+    outcome, steps, _ = run(tmp_path, hip_and_box, [], hip_mesh(35.0), llm=AcceptLLM())
+    titles = [s["region"]["title"] for s in steps if s["region"]]
+    p1 = [k for k, t in enumerate(titles) if t.startswith("Prism P1")]
+    p2 = [k for k, t in enumerate(titles) if t.startswith("Prism P2")]
+    assert p1 and (not p2 or max(p1) < min(p2))
+    assert any(s["region"]["kind"] == "prism" for s in steps)

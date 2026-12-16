@@ -185,6 +185,11 @@ for a queue). Per building:
    level unless its DSM plane rises 1 m across it; a face with under 2 m2 of DSM of its own takes the
    plane of its DSM together with the strip it gains.
    `structure.find_lines(rm, frame, report)` lists every border checked and why nothing was offered.
+   Order `--refine-order parts` (default, LIAO 2026-12-16 "one part one time"): after underfit and the
+   other failing sub-scores, one prism at a time, largest first: the lines between its own faces, then
+   the prism itself (region `prism`, its listed kinds and the kind pictures for it alone), then the next
+   prism; a prism is done when its fit is kept, dismissed or set aside. Lines between prisms come last.
+   `--refine-order regimes` is the earlier order (every line, then the whole roof's shape).
    (4) What other sub-scores still fail (geometry, position).
    (5) Shape consistency: one region for the whole roof, with the roof image and a nadir view of the
    mesh in the same window (each face in its own colour with its id). The LLM names the faces that

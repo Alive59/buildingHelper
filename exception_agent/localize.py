@@ -639,9 +639,15 @@ def localize_lines(model: SurfaceModel, building: dict, th: GateThresholds, fit:
     """One region per ridge or step between two faces that lies off where the DSM has it."""
     from . import structure as S
     out = []
+    inside = None
+    if building.get("refine_order") == "parts":       # the lines inside a prism go with the prism (localize_parts)
+        st = S.state_of(model, building)
+        inside = {} if st is None else {n: k for k, grp in enumerate(S.prism_groups(st[2])[0]) for n in grp}
     for o in S.lines_of(model, building):
         a, b = o.names
         if a not in model.surfaces or b not in model.surfaces:
+            continue
+        if inside is not None and a in inside and inside.get(a) == inside.get(b):
             continue
         faces = list(model.surfaces[a].faces) + list(model.surfaces[b].faces)
         pl = model.surfaces[a]
@@ -680,9 +686,47 @@ def localize_lines(model: SurfaceModel, building: dict, th: GateThresholds, fit:
     return sorted(out, key=lambda r: -r.severity)
 
 
-def localize_shape(model: SurfaceModel, building: dict, th: GateThresholds, fit: FitParams) -> list[Region]:
+def _part_key(g, grp) -> str:
+    """Where a prism stands, by the centre of its faces together (stable while lines move inside it)."""
+    from . import structure as S
+    c = S._shapely().union_all([g.polygon(n) for n in grp]).centroid
+    return f"prism@{c.x:.0f},{c.y:.0f}"
+
+
+def localize_parts(model: SurfaceModel, building: dict, th: GateThresholds, fit: FitParams) -> list[Region]:
+    """One prism at a time (LIAO 2026-12-16): for each prism the DSM shows, largest first, the lines
+    between its own faces, then the prism itself (its roof kind). Severity orders them so: the loop
+    takes the lines of the first prism not yet done, then that prism, then the next prism."""
+    from . import structure as S
+    st = S.state_of(model, building)
+    if st is None:
+        return []
+    frame, rm, g = st
+    groups = [grp for grp in S.prism_groups(g)[0] if any(n in model.surfaces for n in grp)]
+    lines = localize_lines(model, {**building, "refine_order": None}, th, fit)
+    out = []
+    for k, grp in enumerate(groups):
+        key = _part_key(g, grp)
+        base = 1000.0 - 10.0 * k
+        for r in lines:
+            if set(r.targets) <= set(grp):
+                r.regime, r.severity = "parts", base + 5.0 + r.severity / (1.0 + r.severity)
+                r.title = f"Prism P{k + 1} ({', '.join(grp)}), its lines first: " + r.title
+                r.data = {**(r.data or {}), "part": key}
+                out.append(r)
+        if len(grp) >= 1:
+            prism = localize_shape(model, building, th, fit, only=k)
+            for r in prism:
+                r.severity = base + 1.0
+                out.append(r)
+    return sorted(out, key=lambda r: -r.severity)
+
+
+def localize_shape(model: SurfaceModel, building: dict, th: GateThresholds, fit: FitParams,
+                   only: int | None = None) -> list[Region]:
     """One region for the whole roof: the LLM compares the roof image with a nadir view of the
-    mesh and names the prism (gable, hip, shed, box) a group of faces should be."""
+    mesh and names the prism (gable, hip, shed, box) a group of faces should be. With `only`, one
+    region for that prism alone (the parts order)."""
     from . import structure as S
     from . import valid as V
     st = S.state_of(model, building)
@@ -709,7 +753,10 @@ def localize_shape(model: SurfaceModel, building: dict, th: GateThresholds, fit:
     total = g.distance()
     groups, how = S.prism_groups(g)
     glines = []
-    for k, grp in enumerate([grp for grp in groups if any(n in model.surfaces for n in grp)]):
+    groups = [grp for grp in groups if any(n in model.surfaces for n in grp)]
+    for k, grp in enumerate(groups):
+        if only is not None and k != only:
+            continue
         area = sum(g.polygon(n).area for n in grp)
         apart = sorted({f"{how[(a_, b_)][0]} to {b_}" for a_ in grp for b_ in g.names
                         if b_ not in grp and (a_, b_) in how and how[(a_, b_)][0] in ("step", "valley", "bend")})
@@ -743,6 +790,23 @@ def localize_shape(model: SurfaceModel, building: dict, th: GateThresholds, fit:
              "the ridge across the direction the DSM planes rise in. When "
              "every part of the roof is already a consistent prism, dismiss."]
     x0, y0, x1, y1 = frame.footprint.bounds
+    if only is not None:
+        if only >= len(groups) or not glines:
+            return []
+        grp = groups[only]
+        if not S.kinds_for(g, groups[only]):
+            return []
+        lines = [lines[0], "Roof surfaces of the mesh (heights above the ground):", *rows, *gtext[:1], *glines,
+                 *gtext[-1:],
+                 f"This step is about P{only + 1} alone ({', '.join(grp)}); the other prisms come in their own steps. "
+                 f"Compare the roof image with the nadir view of the mesh. If P{only + 1} is not yet one whole prism of "
+                 f"one roof kind, name all its faces and one of its listed kinds with fit_prism; when it already is the "
+                 "right kind, dismiss."]
+        return [Region(key=_part_key(g, grp), regime="parts", kind="prism", severity=1.0,
+                       title=f"Prism P{only + 1} ({', '.join(grp)}): is it one whole prism of the right roof kind?",
+                       lines=lines, targets=[n for n in grp if n in model.surfaces], actions=["fit_prism"],
+                       labels={n: labels[n] for n in grp if n in labels}, bbox=(x0, y0, x1, y1),
+                       data={"names": list(g.names), "group": list(grp), "index": only, "part": _part_key(g, grp)})]
     return [Region(key=f"shape@{S._mesh_key(model)[:12]}", regime="shape", kind="shape_check", severity=1.0,
                    title="Shape consistency: are the roof's faces whole prisms (gable, hip, shed, box)?",
                    lines=lines, targets=[n for n in g.names if n in model.surfaces], actions=["fit_prism"],
@@ -752,7 +816,7 @@ def localize_shape(model: SurfaceModel, building: dict, th: GateThresholds, fit:
 LOCALIZERS = {"topology": localize_topology, "position": localize_position, "geometry": localize_geometry,
               "walls": localize_walls, "regularity": localize_regularity, "face budget": localize_faces,
               "surfaces": localize_surfaces, "underfit": localize_underfit, "lines": localize_lines,
-              "shape": localize_shape}
+              "shape": localize_shape, "parts": localize_parts}
 
 
 def localize(regime: str, model: SurfaceModel, building: dict, th: GateThresholds = GateThresholds(),

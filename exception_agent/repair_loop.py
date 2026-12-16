@@ -140,9 +140,12 @@ class RepairHarness(Harness):
         except V.ValidError as e:       # no scipy, a missing grid file: the regime is off, and the run says why
             self.localizer_errors.append(f"{bid}: surfaces: {e}")
             mode = None
-        extra = ({"structure": ["underfit", "lines", "shape"], "surfaces": ["surfaces"]}.get(self.budget.refine, [])
-                 if mode else [])
-        building = {**building, "surfaces_mode": mode, "refine_regimes": extra}
+        parts = self.budget.refine_order == "parts"
+        extra = ({"structure": ["underfit", "parts", "lines"] if parts else ["underfit", "lines", "shape"],
+                  "surfaces": ["surfaces"]}.get(self.budget.refine, []) if mode else [])
+        building = {**building, "surfaces_mode": mode, "refine_regimes": extra,
+                    "refine_order": self.budget.refine_order if self.budget.refine == "structure" else None,
+                    "parts_done": []}
         system = self._system(mode)
         report = self.scorer(current, building) if current else None
         pipeline_report = report
@@ -222,7 +225,7 @@ class RepairHarness(Harness):
                         raise RejectedOutput("no region is open, so there is nothing to dismiss")
                     dismissed[region.key] = {"step": step, "regime": regime, "kind": region.kind,
                                              "title": region.title, "diagnosis": action["diagnosis"]}
-                    if regime in ("surfaces", "underfit", "lines") and region.shape is not None:
+                    if regime in ("surfaces", "underfit", "lines", "parts") and region.shape is not None:
                         self._dismissed_places.append((step, region.shape, action["diagnosis"]))
                     digest.append(f"- step {step}: dismissed [{region.title}] as not a defect")
                     log["result"] = "dismissed"
@@ -307,6 +310,8 @@ class RepairHarness(Harness):
             counts[log["result"]] += 1
             digest.append(f"- step {step}: {label}" + (f" on [{region.title}]" if region else "")
                           + f" -> {verdict}; {change}")
+            if keep and region is not None and region.regime == "parts" and region.kind == "prism":
+                building["parts_done"].append(region.key)          # this prism is done: on to the next
             if keep:
                 current, report = candidate, after
                 provenance = "agent_rebuild" if kind == "rebuild_full" else (
@@ -363,8 +368,9 @@ class RepairHarness(Harness):
             # LIAO's order (2026-12-15): topology by the intrinsic BMQI sub-scores first, then underfit faces
             # by the distance to the DSM, then what other sub-scores still fail, then shape consistency
             first = [r for r in order if r in TOPOLOGY_FIRST]
-            order = first + [r for r in extra if r != "shape"] + [r for r in order if r not in first] + \
-                [r for r in extra if r == "shape"]
+            late = ("shape", "parts", "lines") if "parts" in extra else ("shape",)
+            order = first + [r for r in extra if r not in late] + [r for r in order if r not in first] + \
+                [r for r in extra if r in late]
         else:
             order += [r for r in extra if r not in order]     # after every failing sub-score (the surfaces regime)
         for regime in order:
@@ -374,10 +380,14 @@ class RepairHarness(Harness):
             except Exception as e:   # a localizer that fails on a broken mesh leaves its regime without regions
                 self.localizer_errors.append(f"{building.get('id')}: {regime}: {type(e).__name__}: {e}")
                 regions = []
+            done = set(building.get("parts_done") or ())
             for r in regions:
                 if r.key in dismissed:
                     continue
-                if regime in ("surfaces", "underfit", "lines") and self._same_place(r, dismissed):
+                if regime == "parts" and (r.data or {}).get("part") in done:
+                    continue
+                if regime in ("surfaces", "underfit", "lines", "parts") and r.kind != "prism" and \
+                        self._same_place(r, dismissed):
                     continue
                 if spent.get(r.key, 0) >= self.budget.max_tries_per_region:
                     set_aside.setdefault(r.key, r.title)
@@ -466,12 +476,13 @@ class RepairHarness(Harness):
     @staticmethod
     def _dsm_closeup(building: dict, region: Region, path: Path) -> list[tuple[str, str]]:
         """For a surfaces region: the DSM around it at its native pixel size."""
-        if region.regime not in ("surfaces", "underfit", "lines") or region.bbox is None:
+        if region.regime not in ("surfaces", "underfit", "lines", "parts") or region.bbox is None or \
+                region.kind == "prism":
             return []
         lines = [np.asarray(line)[:, :2] for line in region.polylines] or RepairHarness._outline_of(region)
         what = (", the magenta outline is the part" if region.polylines else
                 ", the magenta outline is the surface" if lines else "")
-        if region.regime == "lines":
+        if region.kind in ("ridge_offset", "step_offset"):
             lines = [np.asarray(line)[:, :2] for line in region.polylines]
             what = ", the magenta lines are the mesh's line and the DSM's line"
         elif region.regime == "underfit":
@@ -563,7 +574,7 @@ class RepairHarness(Harness):
     def _shape_views(model: SurfaceModel, building: dict, region: Region, path: Path) -> list[tuple[str, str]]:
         """For the shape region: the roof image of the whole building and a nadir view of the mesh
         in the same window, faces in colour with their ids."""
-        if region.regime != "shape":
+        if region.regime != "shape" and region.kind != "prism":
             return []
         out = []
         try:
@@ -598,11 +609,16 @@ class RepairHarness(Harness):
         try:
             frame, rm, g = S.state_of(model, building)
             groups, _ = S.prism_groups(g)
+            groups = [grp for grp in groups if any(n in model.surfaces for n in grp)]
+            only = (region.data or {}).get("index") if region.kind == "prism" else None
             shown = 0
             for k, grp in enumerate(groups):
                 if shown >= most:
                     break
-                if len(grp) < 2:
+                if only is not None:
+                    if k != only:
+                        continue
+                elif len(grp) < 2:
                     continue
                 listed = S.kinds_for(g, grp)[:S.SHOW_KINDS]
                 if not listed:
@@ -736,6 +752,9 @@ class RepairHarness(Harness):
                 low = "shape consistency: the roof's faces as whole prisms"
             elif regime == "lines":
                 low = "ridge and step positions against the DSM"
+            elif regime == "parts":
+                low = ("one prism at a time, largest first: the lines inside it where the DSM has them, then its "
+                       "roof kind, then the next prism")
             lines += [f"Regime this step: {regime} ({low}). {n_open} region(s) open in it; this is the worst:",
                       f"REGION: {region.title}", *region.lines, "",
                       "Parts you may name: " + (", ".join(region.targets) or "none"),

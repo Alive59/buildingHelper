@@ -150,7 +150,8 @@ def run(a: argparse.Namespace) -> Path:
     default = RepairBudget() if repair else Budget()
     steps, minutes = a.steps or default.max_steps, a.minutes or default.max_minutes
     budget = (RepairBudget(steps, minutes, max_rebuilds=default.max_rebuilds if a.rebuilds is None else a.rebuilds,
-                           roof_type=a.roof_type, surfaces=a.surfaces, refine=a.refine)
+                           roof_type=a.roof_type, surfaces=a.surfaces, refine=a.refine,
+                           refine_order=a.refine_order)
               if repair else Budget(steps, minutes))
     surfaces_settings = V.configure_from(a)
     from . import structure as S
@@ -162,7 +163,7 @@ def run(a: argparse.Namespace) -> Path:
             "max_tokens": a.max_tokens, "budget": {"steps": budget.max_steps, "minutes": budget.max_minutes,
                                                     **({"rebuilds": budget.max_rebuilds, "roof_type": budget.roof_type,
                                                         "surfaces": budget.surfaces,
-                                                        "surfaces_settings": surfaces_settings, "refine": budget.refine,
+                                                        "surfaces_settings": surfaces_settings, "refine": budget.refine, "refine_order": budget.refine_order,
                                                         "structure_settings": structure_settings} if repair else {})},
             "loop": a.loop, "gt_reference": not a.no_gt, "kit": a.kit, "footprint": a.footprint,
             "start_meshes": str(a.start_meshes) if a.start_meshes else None,
@@ -233,6 +234,8 @@ def parser() -> argparse.ArgumentParser:
                         "part on a level roof stays level when a level plane is valid too, a re-plane keeps the "
                         "roof type; auto = follow-dsm for a measured or ground-truth DSM, keep-type for a predicted "
                         "one; off = never raised")
+    p.add_argument("--refine-order", choices=["parts", "regimes"], default=RepairBudget.refine_order,
+                   help="structure stages prism by prism (lines inside it, then its roof kind) or regime by regime")
     p.add_argument("--refine", choices=["structure", "surfaces", "off"], default=RepairBudget.refine,
                    help="repair loop, after the failing sub-scores (needs the DSM grid): structure = underfit faces "
                         "(one face where the DSM has two surfaces), then shape consistency (the LLM names prisms, the "
