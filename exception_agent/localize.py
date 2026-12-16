@@ -711,8 +711,9 @@ def localize_shape(model: SurfaceModel, building: dict, th: GateThresholds, fit:
         area = sum(g.polygon(n).area for n in grp)
         apart = sorted({f"{how[(a_, b_)][0]} to {b_}" for a_ in grp for b_ in g.names
                         if b_ not in grp and (a_, b_) in how and how[(a_, b_)][0] in ("step", "valley", "bend")})
-        now = g.distance(np.isin(g.G, [g.code[n] for n in grp]) & g.tested)
-        ranked = S.kinds_for(g, grp)[:S.SHOW_KINDS]
+        ranked_all = S.kinds_for(g, grp)
+        ranked = ranked_all[:S.SHOW_KINDS]
+        now = ranked_all[0][1].get("mesh_m") if ranked_all else None
         kinds = "; ".join(f"{kd.name} ({kd.jp}, code {kd.code}) {info['distance_m']:.2f} m" for kd, info, _ in ranked)
         glines.append(f"- P{k + 1}: {', '.join(grp)} ({area:.0f} m2)" + (f"; apart from the rest by a {', a '.join(apart[:4])}"
                                                                           if apart else "")

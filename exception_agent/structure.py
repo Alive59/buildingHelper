@@ -991,7 +991,8 @@ def kinds_for(g: "Grid", sids: list[str]) -> list:
             dp, lab = k_planes(x, y, z, MAX_PLANES, max(6, int(0.1 * len(z))), seed=zlib.crc32(",".join(sids).encode()))
             shares = [((lab == k).mean(), dp[k]) for k in range(len(dp))] if dp else []
             axis = ridge_axis(shares, f.theta)
-            out = [(k, info, sc) for k, _, info, sc in K.rank(x, y, z, parts[0], f.theta, axis)]
+            mesh_m = g.distance(t)          # the mesh on the same cells as the kinds' distances
+            out = [(k, {**info, "mesh_m": mesh_m}, sc) for k, _, info, sc in K.rank(x, y, z, parts[0], f.theta, axis)]
     cache[key] = out
     return out
 
