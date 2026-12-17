@@ -170,13 +170,31 @@ def _parts(shape, planes, cuts):
         _parts(shape.right, planes, cuts)
 
 
-def refine(shape, c: Ctx, maxfev: int = 1500) -> float:
+def _eave_of(q: Plane, c: Ctx):
+    """(coordinate index, eave place) of a plane sloping along u or along v alone: its low side on the
+    u/v rectangle; None for any other plane."""
+    if q.uv is None:
+        return None
+    A, B, _, _, _ = q.uv
+    if abs(A) > 1e-9 and abs(B) <= 1e-9:
+        return 0, (c.u0 if A > 0 else c.u1)
+    if abs(B) > 1e-9 and abs(A) <= 1e-9:
+        return 1, (c.v0 if B > 0 else c.v1)
+    return None
+
+
+def refine(shape, c: Ctx, maxfev: int = 1500, tie_eave: bool = False) -> float:
     """Every free number of the shape (each plane's slope along its own direction and its height,
     each cut line's place) moved together to lower the mean |DSM - roof|, keeping the kind: planes
-    keep their direction, shared planes stay shared. Returns the distance after (in place)."""
+    keep their direction, shared planes stay shared. With `tie_eave` the planes sloping along u or v
+    alone keep one eave height (hip kinds: so each hip line still runs into the corner of the
+    rectangle, LIAO 2026-12-17). Returns the distance after (in place)."""
     from scipy.optimize import minimize
     planes, cuts = [], []
     _parts(shape, planes, cuts)
+    tied = [(q, _eave_of(q, c)) for q in planes] if tie_eave else []
+    tied = [(q, ea) for q, ea in tied if ea is not None]
+    tied_ids = {id(q) for q, _ in tied}
     slots = []                                  # (object, field)
     for q in planes:
         if q.uv is not None:
@@ -185,33 +203,48 @@ def refine(shape, c: Ctx, maxfev: int = 1500) -> float:
                 slots.append((q, 0))
             if abs(B) > 1e-9:
                 slots.append((q, 1))
-            slots.append((q, 2))
+            if id(q) not in tied_ids:
+                slots.append((q, 2))
         else:
             slots.append((q, 3))                # a plane made in plan form: its height only
     slots += [(k, 4) for k in cuts]
+    if tied:
+        slots.append((None, 5))                 # the one eave height of the tied planes
+
+    def eave_z(q, ea):
+        A, B, C, _, _ = q.uv
+        return (A if ea[0] == 0 else B) * ea[1] + C
 
     def get():
         out = []
         for o, f in slots:
-            out.append(o.uv[f] if f < 3 else (o.p[2] if f == 3 else o.d))
+            out.append(float(np.median([eave_z(q, ea) for q, ea in tied])) if f == 5 else
+                       o.uv[f] if f < 3 else (o.p[2] if f == 3 else o.d))
         return np.array(out, float)
 
     def put(vec):
+        e = None
         for (o, f), v in zip(slots, vec):
-            if f < 3:
+            if f == 5:
+                e = float(v)
+            elif f < 3:
                 A, B, C, _, _ = o.uv
                 o.set_uv(*(v if i == f else w for i, w in enumerate((A, B, C))))
             elif f == 3:
                 o.p = (o.p[0], o.p[1], float(v))
             else:
                 o.d = float(v)
+        if e is not None:
+            for q, ea in tied:
+                A, B, _, _, _ = q.uv
+                q.set_uv(A, B, e - (A if ea[0] == 0 else B) * ea[1])
 
     x0 = get()
     e0 = err(shape, c)
     if not slots:
         return e0
     # cut places in metres, slopes as they are: scale the first simplex step to each
-    step = np.array([0.4 if f == 4 else (0.3 if f in (2, 3) else 0.05) for _, f in slots])
+    step = np.array([0.4 if f == 4 else (0.3 if f in (2, 3, 5) else 0.05) for _, f in slots])
     res = minimize(lambda v: (put(x0 + v * step), err(shape, c))[1], np.zeros(len(x0)), method="Powell",
                    options={"maxfev": maxfev, "xtol": 1e-3, "ftol": 1e-5})
     if res.fun < e0:
@@ -692,6 +725,7 @@ BY_NAME = {k.name: k for k in KINDS}
 ALIASES = {"box": "flat", "monopitch": "shed", "jerkinhead": "half_hip", "half-hip": "half_hip", "hip_and_gable": "irimoya"}
 NGON = {"hex_pyramid": 6, "oct_pyramid": 8}
 STEPPED = ("lean_to", "overlap", "split_ridge", "asym_lean_to")
+HIPPED = ("hip", "irimoya", "pyramid")     # hip lines run into the eave corners: one eave height when refined
 MAX_ROOF_DEG = 60.0     # a kind whose roof has a face steeper than this over its area is not listed: that face
                         # is a wall (the mesh reads faces past about 78 deg as walls, and leaves a hole in the roof)
 LEVEL_DEG = 5.0         # a pitched kind fitted flatter than this is the flat kind
@@ -734,7 +768,7 @@ def fit_kind(kind: Kind, x, y, z, area, theta: float, axis: float | None = None,
         import copy
         e, shape, info, c = best
         tuned = copy.deepcopy(shape)
-        e2 = refine(tuned, c)
+        e2 = refine(tuned, c, tie_eave=kind.name in HIPPED)
         # a kind defined by its step keeps it: refined into no step it would be another kind
         if kind.name in STEPPED and isinstance(tuned, Cut) and _step_at(tuned, c) < 0.3:
             tuned, e2 = shape, e

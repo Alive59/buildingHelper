@@ -588,3 +588,17 @@ def test_a_long_edge_slightly_off_the_outline_is_turned_and_a_short_one_is_not()
     why = {}
     seg = (np.array([12.0, 5.0]), np.array([math.sin(math.radians(5)), math.cos(math.radians(5))]), -0.75, 0.75, 1.5)
     assert S._direction_offer(g, "R1", "R2", seg, why) is None and "under 2 m" in why["direction_dropped"]
+
+
+def test_a_refined_irimoya_keeps_its_hip_lines_running_into_the_corners():
+    from exception_agent import roofkinds as K
+    X, Y = np.meshgrid(np.arange(0.125, 20, 0.25), np.arange(0.125, 12, 0.25))
+    x, y = X.ravel(), Y.ravel()
+    # the south side 0.15 m lower at its eave than the rest: a free refine would let the hips miss the corners
+    z = np.where(np.minimum(x, 20 - x) < 3, np.minimum(5 + T25 * np.minimum(y, 12 - y), 5 + 0.70 * np.minimum(x, 20 - x)),
+                 5 + T25 * np.minimum(y, 12 - y)) - np.where(y < 6, 0.15 * (1 - y / 6), 0.0)
+    shape, info = K.fit_kind(K.kind_of("irimoya"), x, y, z, shapely.box(0, 0, 20, 12), 0.0)
+    for cx, cy in ((0, 0), (20, 0), (0, 12), (20, 12)):
+        zs = [q.eval(cx, cy) for q in K._planes_of(shape)]
+        lows = sorted(zs)[:2]                 # the two planes meeting at the corner: the side and the end
+        assert lows[1] - lows[0] < 0.01, (cx, cy, zs)
