@@ -123,6 +123,30 @@ class RoofMap:
                 merged = _polygons(_snap(shapely.union(best.polygon, hole)))
                 if len(merged) == 1:
                     best.polygon = merged[0]
+        # a sliver cell (under SLIVER_M2) lying on a neighbour's plane at all its corners (within
+        # MIN_WALL_M) is that neighbour: the mesh split it off only because to_mesh joined a corner's
+        # height to the neighbour's and so tilted a thin triangle past the surface join angle
+        for c in sorted([c for c in cells if c.polygon.area < SLIVER_M2], key=lambda c: c.polygon.area):
+            q = np.asarray(c.polygon.exterior.coords)[:, :2]
+            zc = c.plane[0] * q[:, 0] + c.plane[1] * q[:, 1] + c.plane[2]
+            near = []
+            for o in cells:
+                if o is c or o.polygon.is_empty:
+                    continue
+                L = float(shapely.intersection(c.polygon.boundary, o.polygon.buffer(1e-6)).length)
+                if L <= 1e-6:
+                    continue
+                zo = o.plane[0] * q[:, 0] + o.plane[1] * q[:, 1] + o.plane[2]
+                if float(np.abs(zo - zc).max()) <= MIN_WALL_M:
+                    near.append((L, o))
+            if not near:
+                continue
+            _, best = max(near, key=lambda t: t[0])
+            merged = _polygons(_snap(shapely.union(best.polygon, c.polygon)))
+            if len(merged) == 1:
+                best.polygon = merged[0]
+                c.polygon = shapely.Polygon()
+        cells = [c for c in cells if not c.polygon.is_empty]
         return cls(cells, model.ground_z)
 
     # --- edits -------------------------------------------------------------------------------

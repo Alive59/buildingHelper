@@ -837,10 +837,23 @@ def snap_hips(shape, c: Ctx, max_m: float = HIP_SNAP_M) -> list:
             # only a hip the built roof has: just inside the outline, on the hip, the roof is this end
             # plane and this side (not another face over them, not a cut-away end)
             u = (top[:2] - h) / max(1e-9, float(np.hypot(*(top[:2] - h))))
-            p_in = h + 0.3 * u
-            built = (area.buffer(-0.05).contains(shapely.Point(*p_in)) and
-                     abs(float(shape.eval(p_in[0], p_in[1])) - q.eval(*p_in)) < 0.02 and
-                     abs(q.eval(*p_in) - sd.eval(*p_in)) < 0.05)
+            nrm = np.array([-u[1], u[0]])
+
+            def roof_is(pl, pt):
+                return area.contains(shapely.Point(*pt)) and abs(float(shape.eval(pt[0], pt[1])) - pl.eval(*pt)) < 0.02
+
+            # either side of the hip line, a little in from the outline: the end plane on one side (and
+            # not level with the side there), the side on the other
+            built = False
+            for along in (0.3, 0.6, 1.0):
+                for off in (0.2, 0.1, 0.05):
+                    a_, b_ = h + along * u + off * nrm, h + along * u - off * nrm
+                    if any(roof_is(q, x_) and abs(q.eval(*x_) - sd.eval(*x_)) > 0.01 and roof_is(sd, y_)
+                           for x_, y_ in ((a_, b_), (b_, a_))):
+                        built = True
+                        break
+                if built:
+                    break
             snap = built and 1e-3 < dist <= max_m
             at = ring[k] if snap else h
             pts.append((float(at[0]), float(at[1]), float(sd.eval(*at))))
