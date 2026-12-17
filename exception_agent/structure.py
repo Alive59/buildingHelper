@@ -887,14 +887,17 @@ def _direction_offer(g: Grid, a: str, b: str, seg, why: dict | None = None) -> O
     side_a = _halfplane(m, n2)
     old = _shared(g, a, b)
     near = old.buffer(1e-2) if old is not None else hull
-    to_a = [q for q in _pieces(shapely.intersection(shapely.intersection(B, side_a), hull)) if q.intersects(near)]
-    to_b = [q for q in _pieces(shapely.intersection(shapely.difference(A, side_a), hull)) if q.intersects(near)]
+    to_a = [q for q in _pieces(shapely.intersection(shapely.intersection(B, side_a), hull)) if q.intersects(near) and q.area >= 0.1]
+    to_b = [q for q in _pieces(shapely.intersection(shapely.difference(A, side_a), hull)) if q.intersects(near) and q.area >= 0.1]
     if not to_a and not to_b:
         return None
     moved = shapely.union_all(to_a + to_b)
     new_a = _snap(shapely.difference(shapely.union_all([A] + to_a), shapely.union_all(to_b) if to_b else shapely.Polygon()))
     new_b = _snap(shapely.difference(shapely.union_all([B] + to_b), shapely.union_all(to_a) if to_a else shapely.Polygon()))
     if new_a.is_empty or new_b.is_empty or moved.area < 0.05:
+        return None
+    if any(q.area < 0.5 for geom in (new_a, new_b) for q in _pieces(geom)):
+        why["direction_dropped"] = "turning it would leave a sliver face"
         return None
     rm = V.copy_map(g.rm)
     rm.cells = [cl for cl in rm.cells if (cl.source or cl.id) not in (a, b)]
