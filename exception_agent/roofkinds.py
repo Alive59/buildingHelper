@@ -725,7 +725,7 @@ BY_NAME = {k.name: k for k in KINDS}
 ALIASES = {"box": "flat", "monopitch": "shed", "jerkinhead": "half_hip", "half-hip": "half_hip", "hip_and_gable": "irimoya"}
 NGON = {"hex_pyramid": 6, "oct_pyramid": 8}
 STEPPED = ("lean_to", "overlap", "split_ridge", "asym_lean_to")
-HIPPED = ("hip", "irimoya", "pyramid")     # hip lines run into the eave corners: one eave height when refined
+HIPPED = ("hip", "irimoya", "pyramid")     # hip lines are made to run into the outline's corners (snap_hips)
 MAX_ROOF_DEG = 60.0     # a kind whose roof has a face steeper than this over its area is not listed: that face
                         # is a wall (the mesh reads faces past about 78 deg as walls, and leaves a hole in the roof)
 LEVEL_DEG = 5.0         # a pitched kind fitted flatter than this is the flat kind
@@ -768,12 +768,83 @@ def fit_kind(kind: Kind, x, y, z, area, theta: float, axis: float | None = None,
         import copy
         e, shape, info, c = best
         tuned = copy.deepcopy(shape)
-        e2 = refine(tuned, c, tie_eave=kind.name in HIPPED)
+        e2 = refine(tuned, c)
         # a kind defined by its step keeps it: refined into no step it would be another kind
         if kind.name in STEPPED and isinstance(tuned, Cut) and _step_at(tuned, c) < 0.3:
             tuned, e2 = shape, e
         best = (e2, tuned, {**info, **_described(tuned, c), "distance_m": e2, "first_fit_m": e}, c)
+    if best is not None and kind.name in HIPPED:
+        e, shape, info, c = best
+        moved = snap_hips(shape, c, HIP_SNAP_M)
+        if moved:
+            best = (err(shape, c), shape, {**info, "hips_to_corners_m": moved, "distance_m": err(shape, c)}, c)
     return (best[1], best[2]) if best else None
+
+
+HIP_SNAP_M = 1.0        # a hip line ending this close to a corner of the outline is made to run into it
+
+
+def _plane3(P):
+    """The plane z = a x + b y + c through three points (x, y, z)."""
+    P = np.asarray(P, float)
+    a, b, c0 = np.linalg.solve(np.c_[P[:, :2], np.ones(3)], P[:, 2])
+    return float(a), float(b), float(c0)
+
+
+def snap_hips(shape, c: Ctx, max_m: float = HIP_SNAP_M) -> list:
+    """Each end plane of a hip kind (sloping along v alone) is turned so that both its hip lines, where
+    it meets the side planes (sloping along u alone), run into the real corner of the area nearest to
+    where they reach its outline, when one is within `max_m` (LIAO 2026-12-17: "for a hip line pointing
+    close to a vertex corner, make it to the corner"). The point where the end meets both sides (the
+    top of the hips) stays. Returns how far each hip end moved (m), [] when none did. In place."""
+    shapely = _shapely()
+    planes, cuts = [], []
+    _parts(shape, planes, cuts)
+    sides = [q for q in planes if q.uv is not None and abs(q.uv[0]) > 1e-9 and abs(q.uv[1]) <= 1e-9]
+    ends = [q for q in planes if q.uv is not None and abs(q.uv[1]) > 1e-9 and abs(q.uv[0]) <= 1e-9]
+    if len(sides) != 2 or not ends:
+        return []
+    area = c.area.simplify(0.1)
+    ring = np.asarray(area.exterior.coords)[:-1, :2]
+    bd = area.boundary
+    moved = []
+    for q in ends:
+        top = None
+        try:
+            M = np.array([[*s_.p[:2], -1.0] for s_ in (sides[0], sides[1], q)])
+            top = np.linalg.solve(M, [-s_.p[2] for s_ in (sides[0], sides[1], q)])     # x, y, z where all three meet
+        except np.linalg.LinAlgError:
+            continue
+        pts, gain = [tuple(top)], []
+        for sd in sides:
+            # the hip line: where the end plane and this side are level with each other
+            a, b = q.p[0] - sd.p[0], q.p[1] - sd.p[1]
+            if math.hypot(a, b) < 1e-9:
+                break
+            d = np.array([-b, a]) / math.hypot(a, b)
+            line = shapely.LineString([top[:2] - 200 * d, top[:2] + 200 * d])
+            hit = shapely.intersection(line, bd)
+            cand = [np.asarray(g.coords[0])[:2] for g in getattr(hit, "geoms", [hit]) if not g.is_empty and g.geom_type == "Point"]
+            # the end on the low side of the hip, below the top
+            cand = [h for h in cand if sd.eval(*h) < top[2] - 0.05]
+            if not cand:
+                break
+            h = min(cand, key=lambda h: float(np.hypot(*(h - top[:2]))))
+            k = int(np.argmin(np.hypot(*(ring - h).T)))
+            dist = float(np.hypot(*(ring[k] - h)))
+            snap = 1e-3 < dist <= max_m
+            at = ring[k] if snap else h
+            pts.append((float(at[0]), float(at[1]), float(sd.eval(*at))))
+            gain.append(dist if snap else 0.0)
+        else:
+            if any(gain):
+                try:
+                    q.p = _plane3(pts)
+                except np.linalg.LinAlgError:
+                    continue
+                q.uv = None
+                moved += [round(g, 3) for g in gain]
+    return moved
 
 
 def _described(shape, c: Ctx) -> dict:

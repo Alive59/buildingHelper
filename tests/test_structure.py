@@ -590,15 +590,17 @@ def test_a_long_edge_slightly_off_the_outline_is_turned_and_a_short_one_is_not()
     assert S._direction_offer(g, "R1", "R2", seg, why) is None and "under 2 m" in why["direction_dropped"]
 
 
-def test_a_refined_irimoya_keeps_its_hip_lines_running_into_the_corners():
+def test_hip_lines_are_made_to_run_into_the_nearest_corner_of_the_outline():
     from exception_agent import roofkinds as K
+    # the outline's two west corners lie 0.6 m and 0.4 m in from the rectangle around it
+    area = shapely.Polygon([(0.6, 0), (20, 0), (20, 12), (0.4, 12)])
     X, Y = np.meshgrid(np.arange(0.125, 20, 0.25), np.arange(0.125, 12, 0.25))
     x, y = X.ravel(), Y.ravel()
-    # the south side 0.15 m lower at its eave than the rest: a free refine would let the hips miss the corners
-    z = np.where(np.minimum(x, 20 - x) < 3, np.minimum(5 + T25 * np.minimum(y, 12 - y), 5 + 0.70 * np.minimum(x, 20 - x)),
-                 5 + T25 * np.minimum(y, 12 - y)) - np.where(y < 6, 0.15 * (1 - y / 6), 0.0)
-    shape, info = K.fit_kind(K.kind_of("irimoya"), x, y, z, shapely.box(0, 0, 20, 12), 0.0)
-    for cx, cy in ((0, 0), (20, 0), (0, 12), (20, 12)):
-        zs = [q.eval(cx, cy) for q in K._planes_of(shape)]
-        lows = sorted(zs)[:2]                 # the two planes meeting at the corner: the side and the end
-        assert lows[1] - lows[0] < 0.01, (cx, cy, zs)
+    inn = shapely.contains_xy(area, x, y)
+    x, y = x[inn], y[inn]
+    z = np.minimum(5 + T25 * np.minimum(y, 12 - y), 5 + 0.70 * np.minimum(x, 20 - x))
+    shape, info = K.fit_kind(K.kind_of("hip"), x, y, z, area, 0.0)
+    assert info.get("hips_to_corners_m")
+    for cx, cy in ((0.6, 0), (0.4, 12), (20, 0), (20, 12)):
+        zs = sorted(q.eval(cx, cy) for q in K._planes_of(shape))
+        assert zs[1] - zs[0] < 0.01, (cx, cy, zs)          # two planes meet there: a hip runs into the corner
