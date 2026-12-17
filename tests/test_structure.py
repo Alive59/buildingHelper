@@ -614,3 +614,44 @@ def test_an_outline_edge_within_a_degree_of_the_building_direction_counts_as_it(
     dirs = S.outline_dirs(f)
     assert all(min(abs((d - t + math.pi / 2) % math.pi - math.pi / 2)
                    for t in (f.theta, f.theta + math.pi / 2)) < 1e-9 for d in dirs)
+
+
+def test_evidence_mode_widens_the_nets_and_lets_the_llm_pick_noise_pieces():
+    from exception_agent import roofkinds as K
+    before = (S.NOISE_M2, S.DIR_SLACK_M, S.SHAPE_SLACK_M, K.COMPLEX_RATIO)
+    try:
+        S.set_agent("evidence", "loose")
+        assert (S.NOISE_M2, S.DIR_SLACK_M, S.SHAPE_SLACK_M, K.COMPLEX_RATIO) == (4.0, S.FIT_CAP_M, S.FIT_CAP_M, 1.0)
+        # one cap for every structure action, gains no longer asked
+        assert S.why_not(0.20, 0.24, "split_surface", 0.10) is None
+        assert "at most 0.05 m worse" in S.why_not(0.20, 0.26, "fit_prism")
+        # a 3 m2 face (not noise under the thresholds) is listed, with its measurements
+        rm = RoofMap([Cell("R1", shapely.box(0, 0, 20, 6), (0.0, T25, 5.0), "R1"),
+                      Cell("R2", shapely.box(0, 6, 20, 12), (0.0, -T25, 5.0 + 12 * T25), "R2"),
+                      Cell("R3", shapely.box(8, 4.5, 10, 6), (0.0, T25, 5.0), "R3")], 0.0)
+        rm.cells[0].polygon = shapely.difference(rm.cells[0].polygon, shapely.box(8, 4.5, 10, 6))
+        one = S.all_noise(rm, frame(gable))
+        assert one is not None and any(p["from"] == "R3" and p["whole"] for p in one.pieces)
+        k = next(i for i, p in enumerate(one.pieces) if p["from"] == "R3") + 1
+        assert "a whole face of R3, 3.00 m2" in S._piece_text(one.pieces[k - 1])
+        sub = S.noise_subset(rm, frame(gable), one, [k])
+        assert len(sub.pieces) == 1 and sub.pieces[0]["from"] == "R3"
+        with pytest.raises(ValueError):
+            S.noise_subset(rm, frame(gable), one, [len(one.pieces) + 1])
+    finally:
+        S.set_agent("off")
+    assert (S.NOISE_M2, S.DIR_SLACK_M, S.SHAPE_SLACK_M, K.COMPLEX_RATIO) == before
+
+
+def test_evidence_mode_prompt_has_rough_guidance_only_when_loose():
+    from exception_agent.repair_loop import repair_system_prompt
+    try:
+        for guidance, rough in (("none", False), ("loose", True)):
+            S.set_agent("evidence", guidance)
+            text = repair_system_prompt(0.8, 10 ** 9, 0.0, surfaces="follow-dsm", refine="structure")
+            assert "it does not decide which are defects" in text and "params.faces" in text
+            assert ("Rough guide" in text) is rough
+            assert "a roof face under 2 m2" not in text
+    finally:
+        S.set_agent("off")
+    assert "a roof face under 2 m2" in repair_system_prompt(0.8, 10 ** 9, 0.0, surfaces="follow-dsm", refine="structure")

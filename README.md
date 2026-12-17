@@ -217,6 +217,13 @@ for a queue). Per building:
    lines touching it stay. A prism of level faces is offered only the flat kind, or a simple kind
    (shed, gable, hip, pyramid) that rises 1 m or more over it; never a complex kind.
    `--refine-order regimes` is the earlier order (every line, then the whole roof's shape).
+   `--refine-agent evidence` (LIAO 2026-12-17, "too many thresholds, not a true agent loop"): the candidate
+   nets are widened (noise faces under 4 m2, parts under 0.75 m, arms under 1.5 m; edge turns from 0.5 deg
+   and 1 m; lines 0.15 m off; four roof kinds per prism), every candidate is listed with its measurements
+   (noise pieces numbered: clean_noise `params.faces` picks them) and the LLM decides. An edit is undone
+   only by the hard checks: the solid breaks, roof is lost, a pass mark is lost, or the DSM distance over
+   the area rises more than 0.05 m. Hips still run into corners within 1 m. `--refine-guidance loose` adds
+   the old thresholds to the prompt as rough guidance; `none` (default) gives measurements only.
    (4) What other sub-scores still fail (geometry, position).
    (5) Shape consistency: one region for the whole roof, with the roof image and a nadir view of the
    mesh in the same window (each face in its own colour with its id). The LLM names the faces that

@@ -34,7 +34,7 @@ PARAMS_SCHEMA = {
                               "fit_prism: the prism"},
         "surface": {"type": ["string", "null"], "description": "close_hole by extend: the bordering surface"},
         "surfaces": {"type": ["array", "null"], "items": {"type": "string"}, "description": "merge_surfaces, fit_prism"},
-        "faces": {"type": ["array", "null"], "items": {"type": "integer"}, "description": "remove_faces"},
+        "faces": {"type": ["array", "null"], "items": {"type": "integer"}, "description": "remove_faces; clean_noise: the numbers of the pieces"},
         "also": {"type": ["array", "null"], "items": {"type": "string"},
                  "description": "close_hole: other holes of the same kind to close the same way"},
         "pitch_deg": _NUM, "azimuth_deg": _NUM, "height_m": _NUM, "z_m": _NUM,
@@ -96,7 +96,8 @@ ACTION_HELP = {
                   "stays closed."),
     "clean_noise": ("No target. The tiny face, sliver or spike goes to the neighbours the region names, on their "
                     "planes, as offered. Kept while the mean distance to the DSM around it gets at most a little "
-                    "worse and the solid stays closed."),
+                    "worse and the solid stays closed. Where the region numbers its pieces, `params.faces` may name the "
+                    "ones to clean (null = all)."),
     "fit_prism": ("`params.surfaces`: every roof face that makes one prism, one or many (they must form one connected area). "
                   '`params.by`: one of the roof kinds the region lists for that prism (PLATEAU roof types, by name). '
                   "They are replaced by that kind fitted to the DSM over their area, along the building's directions, "

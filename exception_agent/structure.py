@@ -94,6 +94,43 @@ def configure(**settings) -> dict:
     return {k: g[name] for k, name in SETTINGS.items()}
 
 
+# Evidence mode (LIAO 2026-12-17, "too many thresholds, not a true agent loop"): the candidate nets are
+# widened, the keep rules on the DSM distance become one cap, and the LLM chooses among what is measured.
+AGENT = "off"           # "off" = the thresholds above decide what is offered; "evidence" = wide nets, the LLM picks
+GUIDANCE = "none"       # evidence mode only: "loose" puts the old thresholds in the prompt as rough guidance
+FIT_CAP_M = 0.05        # evidence mode: an edit is undone when the mean DSM distance over its area rises more than this
+EVIDENCE = {"NOISE_M2": 4.0, "NOISE_W": 0.75, "SPIKE_W": 1.5, "SPIKE_M2": 3.0, "SPIKE_DEG": 45.0,
+            "DIR_MIN_DEG": 0.5, "DIR_LONG_M": 1.0, "DIR_MAX_DEG": 30.0, "LINE_OFF_M": 0.15, "LINE_GAIN_M": 0.01,
+            "KEEP_GAIN": 0.0, "SHOW_KINDS": 4}
+EVIDENCE_KINDS = {"COMPLEX_RATIO": 1.0, "COMPLEX_GAIN_M": 0.0}
+_THRESHOLDS: dict = {}
+
+
+def set_agent(mode: str = "off", guidance: str = "none") -> dict:
+    """Evidence mode on or off (and back to the thresholds when off)."""
+    global AGENT, GUIDANCE
+    from . import roofkinds as K
+    if mode not in ("off", "evidence") or guidance not in ("none", "loose"):
+        raise ValueError(f"refine agent {mode!r} / guidance {guidance!r}")
+    g = globals()
+    if not _THRESHOLDS:
+        _THRESHOLDS.update({k: g[k] for k in (*EVIDENCE, "DIR_SLACK_M", "SHAPE_SLACK_M")},
+                           **{"K." + k: getattr(K, k) for k in EVIDENCE_KINDS})
+    for k, v in _THRESHOLDS.items():
+        if k.startswith("K."):
+            setattr(K, k[2:], v)
+        else:
+            g[k] = v
+    AGENT, GUIDANCE = mode, guidance if mode == "evidence" else "none"
+    if mode == "evidence":
+        g.update(EVIDENCE, DIR_SLACK_M=FIT_CAP_M, SHAPE_SLACK_M=FIT_CAP_M)
+        for k, v in EVIDENCE_KINDS.items():
+            setattr(K, k, v)
+    _LAST.clear()
+    return {"agent": AGENT, "guidance": GUIDANCE, **({"fit_cap_m": FIT_CAP_M, **EVIDENCE, **EVIDENCE_KINDS}
+                                                    if mode == "evidence" else {})}
+
+
 def _shapely():
     import shapely
     return shapely
@@ -691,7 +728,7 @@ def _noise_offer(g: Grid, name: str) -> Offer | None:
         for cl in rm.last_cut:
             cl.source = best
         pieces.append({"polygon": q, "plane": tuple(g.plane(best)), "to": best, "spike": spike,
-                       "from_plane": tuple(g.plane(name))})
+                       "from_plane": tuple(g.plane(name)), "from": name, "whole": whole})
         gone += q.area
         to.append(best)
         n_spike += spike
@@ -703,7 +740,7 @@ def _noise_offer(g: Grid, name: str) -> Offer | None:
     mask = inn & f.inside & ~f.edge & np.isfinite(f.Z)
     after = Grid(f, rm)
     e0, e1 = (g.distance(mask), after.distance(mask)) if mask.sum() >= 3 else (0.0, 0.0)
-    if e0 is None or e1 is None or e1 > e0 + DIR_SLACK_M:
+    if e0 is None or e1 is None or (AGENT != "evidence" and e1 > e0 + DIR_SLACK_M):
         return None
     what = (f"{name} is {poly.area:.2f} m2, under {NOISE_M2:g} m2" if whole else
             f"{n_thin} part(s) of {name} narrower than {NOISE_W:g} m, {gone:.2f} m2" if not n_spike else
@@ -779,17 +816,64 @@ def all_noise(rm: RoofMap, frame: V.Frame, moved: list | None = None) -> Offer |
         names += [n for n in o.names if n not in names]
     if not pieces:
         return None
-    area = shapely.union_all([p["polygon"] for p in pieces])
+    o = _noise_measured(g, work, pieces, notes, names, offers[0].sid)
+    if o is None or (AGENT != "evidence" and o.after_m > o.before_m + DIR_SLACK_M):
+        return None                     # evidence mode: each piece shows its own cost and the LLM picks
+    return o
+
+
+def _noise_measured(g: "Grid", work: RoofMap, pieces: list, notes: list, names: list, sid: str) -> Offer | None:
+    """The noise offer for these pieces, cut into `work`: the DSM distance around all of them and around
+    each one (each piece gets "width", "before_m", "after_m")."""
+    shapely = _shapely()
     f = g.f
-    mask = shapely.contains_xy(area.buffer(0.75), f.X, f.Y) & f.inside & ~f.edge & np.isfinite(f.Z)
     after = Grid(f, work)
+    near = lambda q: shapely.contains_xy(q.buffer(0.75), f.X, f.Y) & f.inside & ~f.edge & np.isfinite(f.Z)
+    for p in pieces:
+        q = p["polygon"]
+        p["width"] = float(2 * q.area / q.length) if q.length > 0 else 0.0
+        m = near(q)
+        p["before_m"], p["after_m"] = (g.distance(m), after.distance(m)) if m.sum() >= 3 else (None, None)
+    area = shapely.union_all([p["polygon"] for p in pieces])
+    mask = near(area)
     e0, e1 = (g.distance(mask), after.distance(mask)) if mask.sum() >= 3 else (0.0, 0.0)
-    if e0 is None or e1 is None or e1 > e0 + DIR_SLACK_M:
+    if e0 is None or e1 is None:
         return None
-    return Offer("noise", offers[0].sid, work, mask, e0, e1, float(area.area), None, pieces, "noise",
+    return Offer("noise", sid, work, mask, e0, e1, float(area.area), None, pieces, "noise",
                  1.0 + float(area.area), notes=notes,
                  lines=[[tuple(map(float, c)) for c in np.asarray(q.exterior.coords)] for p in pieces
                         for q in _pieces(p["polygon"])], names=names)
+
+
+def noise_subset(rm: RoofMap, frame: V.Frame, offer: Offer, numbers) -> Offer:
+    """The noise offer with only the pieces numbered (from 1, as listed) cleaned."""
+    picked = sorted({int(k) for k in numbers})
+    bad = [k for k in picked if not 1 <= k <= len(offer.pieces)]
+    if bad or not picked:
+        raise ValueError(f"pieces {bad or picked} are not among the {len(offer.pieces)} listed")
+    g = Grid(frame, rm)
+    work = V.copy_map(rm)
+    pieces = []
+    for k in picked:
+        p = dict(offer.pieces[k - 1])
+        work.cut(p["polygon"], p["plane"], f"{p['to']}.n", scrap_w=V.SCRAP_W)
+        for cl in work.last_cut:
+            cl.source = p["to"]
+        pieces.append(p)
+    notes = [f"piece {k}: {_piece_text(offer.pieces[k - 1])}" for k in picked]
+    names = [n for n in offer.names if any(n in (p.get("from"), p["to"]) for p in pieces)] or list(offer.names)
+    o = _noise_measured(g, work, pieces, notes, names, offer.sid)
+    if o is None:
+        raise ValueError("the DSM distance around the pieces could not be measured")
+    return o
+
+
+def _piece_text(p: dict) -> str:
+    what = "a whole face" if p.get("whole") else "a pointed arm" if p.get("spike") else "a thin part"
+    cost = (f"; DSM distance around it {p['before_m']:.2f} -> {p['after_m']:.2f} m"
+            if p.get("before_m") is not None and p.get("after_m") is not None else "")
+    return (f"{what} of {p.get('from', '?')}, {p['polygon'].area:.2f} m2, about {p.get('width', 0):.2f} m wide, "
+            f"to {p['to']}{cost}")
 
 
 def noise_of(model, building: dict) -> list:
@@ -1590,6 +1674,11 @@ def why_not(before_m: float, after_m: float | None, kind: str, offered_after: fl
     """The keep rule of the underfit and shape actions on the distance alone (None = keep)."""
     if after_m is None:
         return "the DSM distance could not be measured after the edit"
+    if AGENT == "evidence":                      # one cap for every structure action: the LLM chose the edit
+        if after_m > before_m + FIT_CAP_M:
+            return (f"the mean DSM distance over the area is {after_m:.2f} m after the edit (it was {before_m:.2f} m; "
+                    f"at most {FIT_CAP_M:g} m worse is allowed)")
+        return None
     if kind in ("move_line_direction", "clean_noise"):           # an edge turned onto the building's directions: regularity,
         if after_m > before_m + DIR_SLACK_M:     # kept while the fit to the DSM does not get much worse
             return (f"the mean DSM distance near the edge is {after_m:.2f} m after turning it (it was {before_m:.2f} m; "

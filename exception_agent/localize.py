@@ -585,15 +585,27 @@ def localize_noise(model: SurfaceModel, building: dict, th: GateThresholds, fit:
         z = lambda x, y: float(model.plane_z(o.sid, x, y) or 0.0)
         line3 = [np.array([[x, y, z(x, y)] for x, y in ln]) for ln in o.lines if len(ln) >= 2]
         area = S._shapely().union_all([p["polygon"] for p in o.pieces])
+        if S.AGENT == "evidence":
+            lines = ["Small faces, thin parts and pointed arms of faces the harness measured (magenta outlines). Each "
+                     "may be a leftover of the fitting or a real roof part: judge from the roof image and the nadir "
+                     "view. Pieces:", *(f"- {k + 1}: " + S._piece_text(p) for k, p in enumerate(o.pieces)),
+                     f"All of them at once: mean distance to the DSM around them {o.before_m:.2f} m, {o.after_m:.2f} m "
+                     "after. clean_noise with params.faces = the numbers you clean (null = all); dismiss if none."]
+            if S.GUIDANCE == "loose":
+                lines.append("Rough guide: faces under about 2 m2, parts thinner than about 0.5 m and pointed arms "
+                             "under about 1 m wide where faces meet are usually leftovers.")
+            title = f"Small or thin pieces in the roof: {len(o.pieces)} listed"
+        else:
+            lines = ["Parts too small or too thin to be roof surfaces (leftovers of earlier cuts or of the fitting): "
+                     "faces under 2 m2, parts narrower than 0.5 m, pointed arms under 1 m wide where faces meet. The "
+                     "magenta outlines are the parts:", *("- " + n for n in o.notes),
+                     f"Offered: all of them at once, each to the neighbour named, on its plane. Mean distance to the "
+                     f"DSM around them {o.before_m:.2f} m, {o.after_m:.2f} m after.",
+                     "If the pictures show a real roof part among them, dismiss it."]
+            title = f"Noise in the roof: {len(o.notes)} face(s) with parts too small or too thin"
         out.append(Region(
             key=_key("noise", (*area.representative_point().coords[0], 0.0)), regime="noise", kind="noise",
-            severity=o.severity, title=f"Noise in the roof: {len(o.notes)} face(s) with parts too small or too thin",
-            lines=["Parts too small or too thin to be roof surfaces (leftovers of earlier cuts or of the fitting): "
-                   "faces under 2 m2, parts narrower than 0.5 m, pointed arms under 1 m wide where faces meet. The "
-                   "magenta outlines are the parts:", *("- " + n for n in o.notes),
-                   f"Offered: all of them at once, each to the neighbour named, on its plane. Mean distance to the "
-                   f"DSM around them {o.before_m:.2f} m, {o.after_m:.2f} m after.",
-                   "If the pictures show a real roof part among them, dismiss it."],
+            severity=o.severity, title=title, lines=lines,
             targets=names, actions=["clean_noise"], faces=[f for n in names for f in model.surfaces[n].faces],
             labels=_surface_labels(model, names), bbox=(x0, y0, x1, y1), shape=area, polylines=line3,
             data={"offer": o}))
@@ -697,8 +709,13 @@ def localize_lines(model: SurfaceModel, building: dict, th: GateThresholds, fit:
         elif o.how == "direction":
             title = f"The edge between {a} and {b} runs {o.notes[0]}"
             lines = [model.describe_surface(a), model.describe_surface(b),
-                     f"The edge between {a} and {b}, {o.notes[1]}, runs {o.notes[0]} (roof lines of 2 m or "
-                     "more run along the outline: the building's direction, or an outline edge more than 1 deg off it). The "
+                     f"The edge between {a} and {b}, {o.notes[1]}, runs {o.notes[0]} " + (
+                         "(the outline's directions are the building's direction and each outline edge more than 1 deg "
+                         "off it" + ("; straight edges of about 2 m or more usually run along one of them, shorter ones "
+                                     "often do not). The " if S.GUIDANCE == "loose" else "). The ")
+                         if S.AGENT == "evidence" else
+                         "(roof lines of 2 m or more run along the outline: the building's direction, or an outline "
+                         "edge more than 1 deg off it). The ") +
                      "first magenta line is the edge now, the second the edge turned about its middle onto that direction.",
                      f"Offered: turn it; each face keeps its plane, the slivers between the two lines change hands. "
                      f"Mean distance near the edge {o.before_m:.2f} m, {o.after_m:.2f} m after (it may get a little worse: "

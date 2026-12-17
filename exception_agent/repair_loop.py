@@ -78,9 +78,10 @@ def repair_system_prompt(threshold: float, max_faces: int, tolerance_m: float, f
                  + (": the DSM is followed, level or sloped.\n" if surfaces == "follow-dsm" else
                     ", but a part on a level roof is offered level when a level plane is valid too, and a re-plane "
                     "keeps level surfaces level and sloped ones sloped.\n") if surfaces and refine == "surfaces" else "")
+              + (_evidence_rules() if refine == "structure" and S.AGENT == "evidence" and surfaces else "")
               + ("- noise regime (first after topology): a roof face under 2 m2, or a part of a face narrower than "
                  "0.5 m (a sliver along a border, a spike where faces meet). clean_noise gives it to its neighbours.\n"
-                 if refine == "structure" else "")
+                 if refine == "structure" and S.AGENT != "evidence" else "")
               + (f"- underfit regime (after the failing sub-scores): a roof face where the DSM has two surfaces (two "
                  "planes smoothed into one, a ridge or step rounded into one face). The distance is the mean |DSM - "
                  f"mesh roof| over the face, with the DSM taken as medians over {S.DENOISE_M:g} m. split_surface is "
@@ -93,7 +94,7 @@ def repair_system_prompt(threshold: float, max_faces: int, tolerance_m: float, f
                  "you from the roof image and the nadir view of the mesh. fit_prism is kept unless the mean distance "
                  f"over the prism's area rises by more than {S.SHAPE_SLACK_M:g} m, a pass mark is lost or the solid "
                  "breaks. The roof type rule above does not apply to split_surface and fit_prism.\n"
-                 if surfaces and refine == "structure" else "")
+                 if surfaces and refine == "structure" and S.AGENT != "evidence" else "")
               + "- index: close to the lowest sub-score. An edit is kept only when it gains something: the index "
               "does not drop, no sub-score that passed fails, and a sub-score rises, a defect goes away or the "
               "plan comes closer to the footprint by more than the other sub-scores lose. Otherwise the mesh "
@@ -102,11 +103,51 @@ def repair_system_prompt(threshold: float, max_faces: int, tolerance_m: float, f
             f"## Output JSON schema\n{json.dumps(REPAIR_SCHEMA, ensure_ascii=False)}")
 
 
+def _evidence_rules() -> str:
+    """The structure stages in evidence mode: what the harness measures, what you decide, what undoes an edit;
+    with loose guidance, the old thresholds as rough rules of thumb."""
+    loose = S.GUIDANCE == "loose"
+    cap = S.FIT_CAP_M
+    hint = lambda t: f" Rough guide: {t}" if loose else ""
+    return ("- structure stages (noise, underfit, lines, parts and shape, after the failing sub-scores): the harness "
+            "measures candidates in the roof and lists each with its numbers; it does not decide which are defects. "
+            "You decide, from the roof image, the nadir view and the numbers: act on a region, or on some of what it "
+            "lists, or dismiss it with what you see. Name in `reason` what in the roof image supports the edit. "
+            "An edit is undone only when the solid breaks, roof is lost (a hole, or a face steeper than "
+            f"{60:g} deg), a pass mark is lost, or the mean distance to the DSM over the edited area rises by more "
+            f"than {cap:g} m; a hip line within 1 m of an outline corner is made to run into it. The roof type rule "
+            "above does not apply here.\n"
+            "- noise: small faces, thin parts and pointed arms of faces, numbered, each with its area, its width, the "
+            "neighbour it would go to and the DSM distance around it before and after. clean_noise with "
+            "`params.faces` = the numbers of the ones that are leftovers of the fitting (null = all listed); dismiss "
+            "when none is." + hint("faces under about 2 m2, parts thinner than about 0.5 m, and pointed arms under "
+                                   "about 1 m wide where faces meet are usually leftovers; larger ones are often real "
+                                   "roof parts.") + "\n"
+            "- underfit: a face where the DSM shows two or more surfaces, with the split the DSM gives and the "
+            "distance before and after." + hint("a split that lowers the distance by less than about 0.15 m, or "
+                                                "leaves a side under about 4 m2 or 1 m wide, is usually DSM noise.")
+            + "\n"
+            "- lines: a ridge or step that lies off, in plan, where the DSM has it, with how far and the distance "
+            "near it before and after; and an edge that runs a little off the outline's direction, with its length "
+            "and angle, to turn onto it." + hint("lines off by under about 0.3 m are usually within the DSM's own "
+                                                 "error; straight edges of about 2 m or more usually run along the "
+                                                 "outline (the building's direction or an outline edge), shorter "
+                                                 "ones often do not.") + "\n"
+            "- parts and shape: each prism the DSM shows (faces that rise to one ridge or stand as one block), with "
+            "the roof kinds closest to the DSM, each built and shown, with its distance; fit_prism with the kind the "
+            "roof image shows, or dismiss." + hint("a kind that fits the DSM clearly worse than the faces it "
+                                                   "replaces is usually the wrong kind; prefer the simpler kind when "
+                                                   "two fit about as well.") + "\n")
+
+
 class RepairHarness(Harness):
     def __init__(self, llm: LLMClient, gate: Gate, out_dir: Path, budget: RepairBudget = RepairBudget(),
                  limits: Limits = Limits(), scorer: IntrinsicScorer | None = None, fit: FitParams = FitParams()):
         self.llm, self.gate, self.out_dir = llm, gate, Path(out_dir)
         self.budget, self.limits, self.fit = budget, limits, fit
+        if budget.refine == "structure" and (S.AGENT, S.GUIDANCE) != (budget.refine_agent, budget.refine_guidance
+                                                                      if budget.refine_agent == "evidence" else "none"):
+            S.set_agent(budget.refine_agent, budget.refine_guidance)
         self.score_name = getattr(gate, "score_name", "brice")
         self.scorer = scorer or IntrinsicScorer(gate.thresholds, fit)
         self.localizer_errors: list[str] = []
@@ -320,7 +361,7 @@ class RepairHarness(Harness):
             if keep and region is not None and region.kind == "prism" and region.shape is not None:
                 building["parts_done"].append(region.shape)        # this prism is done: on to the next
             if keep and region is not None and region.regime == "noise" and (region.data or {}).get("offer") is not None:
-                building.setdefault("noise_moved", []).extend(region.data["offer"].pieces)
+                building.setdefault("noise_moved", []).extend((region.data.get("used") or region.data["offer"]).pieces)
             if keep:
                 current, report = candidate, after
                 provenance = "agent_rebuild" if kind == "rebuild_full" else (
@@ -535,6 +576,15 @@ class RepairHarness(Harness):
                 want = {"move_line": "line", "clean_noise": "noise"}.get(kind)
                 if offer is None or (offer.kind == want if want else offer.kind not in ("line", "noise")) is False:
                     raise FixError(f"{kind} works on a region that offers it; this region does not")
+                if kind == "clean_noise" and (p or {}).get("faces"):
+                    st = S.state_of(model, building)        # only the pieces the LLM picked
+                    if st is None:
+                        raise FixError("clean_noise needs the building's DSM grid")
+                    try:
+                        offer = S.noise_subset(st[1], st[0], offer, p["faces"])
+                    except (ValueError, RoofMapError) as e:
+                        raise FixError(str(e)) from e
+                region.data["used"] = offer
                 rm = offer.roofmap
                 judged = {"before_m": offer.before_m, "offered_m": offer.after_m, "mask": offer.mask,
                           "kind": offer.kind, "how": offer.how}

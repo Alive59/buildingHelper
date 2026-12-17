@@ -48,6 +48,12 @@ class RepairBudget:
     # largest first, the lines inside a prism first and then its roof kind, before the next prism (lines
     # between prisms after the last); "regimes" = every line first, then the whole roof's shape.
     refine_order: str = "parts"
+    # Who decides among the structure stages' candidates (LIAO, 2026-12-17): "off" = the thresholds in
+    # structure.py decide what is offered; "evidence" = wide candidate nets, every candidate listed with its
+    # measurements, the LLM picks, and only the hard checks (solid, roof, pass marks, one DSM fit cap) undo.
+    refine_agent: str = "off"
+    # In evidence mode, "loose" also gives the LLM the old thresholds as rough guidance; "none" = measurements only.
+    refine_guidance: str = "none"
 
 
 @dataclass(frozen=True)

@@ -151,11 +151,13 @@ def run(a: argparse.Namespace) -> Path:
     steps, minutes = a.steps or default.max_steps, a.minutes or default.max_minutes
     budget = (RepairBudget(steps, minutes, max_rebuilds=default.max_rebuilds if a.rebuilds is None else a.rebuilds,
                            roof_type=a.roof_type, surfaces=a.surfaces, refine=a.refine,
-                           refine_order=a.refine_order)
+                           refine_order=a.refine_order, refine_agent=a.refine_agent,
+                           refine_guidance=a.refine_guidance)
               if repair else Budget(steps, minutes))
     surfaces_settings = V.configure_from(a)
     from . import structure as S
     structure_settings = S.configure(split_gain=a.split_gain, shape_slack=a.shape_slack)
+    structure_settings["agent"] = S.set_agent(a.refine_agent, a.refine_guidance)
     info = {"started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cases": ids,
             "llm": a.llm, "model": a.model if a.llm == "openai" else a.llm,
             "base_url": a.base_url if a.llm == "openai" else None,
@@ -234,6 +236,12 @@ def parser() -> argparse.ArgumentParser:
                         "part on a level roof stays level when a level plane is valid too, a re-plane keeps the "
                         "roof type; auto = follow-dsm for a measured or ground-truth DSM, keep-type for a predicted "
                         "one; off = never raised")
+    p.add_argument("--refine-agent", choices=["off", "evidence"], default=RepairBudget.refine_agent,
+                   help="structure stages: off = the thresholds decide what is offered; evidence = wide candidate "
+                        "nets with their measurements, the LLM picks, one DSM fit cap and the hard checks undo")
+    p.add_argument("--refine-guidance", choices=["none", "loose"], default=RepairBudget.refine_guidance,
+                   help="evidence mode: loose = the old thresholds go in the prompt as rough guidance; none = "
+                        "measurements only")
     p.add_argument("--refine-order", choices=["parts", "regimes"], default=RepairBudget.refine_order,
                    help="structure stages prism by prism (lines inside it, then its roof kind) or regime by regime")
     p.add_argument("--refine", choices=["structure", "surfaces", "off"], default=RepairBudget.refine,
