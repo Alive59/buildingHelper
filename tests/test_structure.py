@@ -578,7 +578,7 @@ def test_a_long_edge_slightly_off_the_outline_is_turned_and_a_short_one_is_not()
                   Cell("R2", shapely.Polygon([(11.85, 0), (20, 0), (20, 12), (12.15, 12)]), (0, 0, 7.0), "R2")], 0.0)
     o, = S.find_lines(rm, frame(two_levels))
     assert o.how == "direction" and o.notes[0].startswith("1.4 deg")
-    # under 0.5 deg: left as it is
+    # under 1 deg (0.5 deg here): left as it is
     rm = RoofMap([Cell("R1", shapely.Polygon([(0, 0), (11.95, 0), (12.05, 12), (0, 12)]), (0, 0, 5.0), "R1"),
                   Cell("R2", shapely.Polygon([(11.95, 0), (20, 0), (20, 12), (12.05, 12)]), (0, 0, 7.0), "R2")], 0.0)
     assert [o for o in S.find_lines(rm, frame(two_levels)) if o.how == "direction"] == []
