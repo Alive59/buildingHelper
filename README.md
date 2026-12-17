@@ -184,6 +184,9 @@ for a queue). Per building:
    `dismiss` (regime `lines`). Only the parts of the two faces next to their border change hands. A level face stays
    level unless its DSM plane rises 1 m across it; a face with under 2 m2 of DSM of its own takes the
    plane of its DSM together with the strip it gains.
+   Edge directions: a step, or an edge between prisms that is neither a ridge, hip nor valley, running
+   3 to 25 deg off the building's two directions is offered a turn about its middle onto the nearer one
+   (each face keeps its plane), kept while the distance near it gets at most 0.03 m worse.
    `structure.find_lines(rm, frame, report)` lists every border checked and why nothing was offered.
    Order `--refine-order parts` (default, LIAO 2026-12-16 "one part one time"): after underfit and the
    other failing sub-scores, one prism at a time, largest first: the lines between its own faces, then

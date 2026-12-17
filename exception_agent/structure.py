@@ -63,6 +63,9 @@ LINE_GAIN_M = 0.03      # ... when moving it lowers the mean distance over the t
 MIN_LINE_M = 2.0        # ridges and steps shorter than this are not checked
 LINE_FACE_M2 = 2.0      # a face needs this much DSM under it for its line to be checked
 LEVEL_RISE_M = 1.0      # a level face moved at a line stays level unless its DSM plane rises this much across it
+DIR_MIN_DEG = 3.0       # a step or other edge between prisms this far off the building's directions ...
+DIR_MAX_DEG = 25.0      # ... and at most this far (beyond, it is meant to run so) is offered a turn onto them
+DIR_SLACK_M = 0.03      # ... kept while the distance near it gets at most this much worse
 LINE_MAX_M = 3.0        # a line this far (plan) from the DSM's is not the same line: left alone
 STEP_RISE_M = 0.5       # a border where the two faces stand this far apart in height is a step
 JOIN_STEP_M = 0.4       # two faces whose DSM planes stand this far apart along their border are separate prisms
@@ -859,6 +862,65 @@ def _step_offer(g: Grid, a: str, b: str, seg, Da, Db, why: dict | None = None) -
                  lines=[[tuple(A0), tuple(A1)], new_line], names=[a, b])
 
 
+def _direction_offer(g: Grid, a: str, b: str, seg, why: dict | None = None) -> Offer | None:
+    """An edge between two faces that are not one ridge, hip or valley (a step, a bend between prisms)
+    running a few degrees off the building's two directions: turned about its middle onto the nearer
+    one. Each face keeps its plane; only the slivers between the old and the new edge change hands."""
+    why = {} if why is None else why
+    f = g.f
+    shapely = _shapely()
+    c, d, t0, t1, length = seg
+    ang = math.atan2(d[1], d[0])
+    dev = (ang - f.theta + math.pi / 4) % (math.pi / 2) - math.pi / 4          # off the nearer building direction
+    why["direction_off_deg"] = round(math.degrees(dev), 1)
+    if not (math.radians(DIR_MIN_DEG) <= abs(dev) <= math.radians(DIR_MAX_DEG)):
+        return None
+    m = c + 0.5 * (t0 + t1) * d
+    d2 = np.array([math.cos(ang - dev), math.sin(ang - dev)])
+    n2 = np.array([-d2[1], d2[0]])
+    A0, A1 = c + t0 * d, c + t1 * d
+    B0, B1 = m + (t0 - 0.5 * (t0 + t1)) * d2, m + (t1 - 0.5 * (t0 + t1)) * d2
+    hull = shapely.MultiPoint([A0, A1, B0, B1]).convex_hull.buffer(0.05)
+    A, B = g.polygon(a), g.polygon(b)
+    if (np.asarray(A.representative_point().coords[0]) - m) @ n2 < 0:
+        n2 = -n2
+    side_a = _halfplane(m, n2)
+    old = _shared(g, a, b)
+    near = old.buffer(1e-2) if old is not None else hull
+    to_a = [q for q in _pieces(shapely.intersection(shapely.intersection(B, side_a), hull)) if q.intersects(near)]
+    to_b = [q for q in _pieces(shapely.intersection(shapely.difference(A, side_a), hull)) if q.intersects(near)]
+    if not to_a and not to_b:
+        return None
+    moved = shapely.union_all(to_a + to_b)
+    new_a = _snap(shapely.difference(shapely.union_all([A] + to_a), shapely.union_all(to_b) if to_b else shapely.Polygon()))
+    new_b = _snap(shapely.difference(shapely.union_all([B] + to_b), shapely.union_all(to_a) if to_a else shapely.Polygon()))
+    if new_a.is_empty or new_b.is_empty or moved.area < 0.05:
+        return None
+    rm = V.copy_map(g.rm)
+    rm.cells = [cl for cl in rm.cells if (cl.source or cl.id) not in (a, b)]
+    pieces = []
+    for nm, geom in ((a, new_a), (b, new_b)):
+        pl = tuple(g.plane(nm))
+        for k, q in enumerate(_pieces(geom)):
+            rm.cells.append(Cell(f"{nm}.d{k}", q, pl, nm))
+            pieces.append({"polygon": q, "plane": pl, "to": nm})
+    inn = shapely.contains_xy(hull.buffer(0.75), f.X, f.Y)
+    mask = (g.mask(a) | g.mask(b)) & inn & f.inside & ~f.edge & np.isfinite(f.Z)
+    if mask.sum() < 6:
+        return None
+    after = Grid(f, rm)
+    e0, e1 = g.distance(mask), after.distance(mask)
+    why.update(direction_before_m=None if e0 is None else round(e0, 3), direction_after_m=None if e1 is None else round(e1, 3))
+    if e0 is None or e1 is None or e1 > e0 + DIR_SLACK_M:
+        why["direction_dropped"] = f"turning it would fit the DSM more than {DIR_SLACK_M:g} m worse"
+        return None
+    why["offered"] = True
+    return Offer("line", a, rm, mask, e0, e1, float(moved.area), [tuple(B0), tuple(B1)], pieces, "direction",
+                 abs(math.degrees(dev)) * length / 100.0,
+                 notes=[f"{abs(math.degrees(dev)):.0f} deg off the building's directions", f"{length:.1f} m long"],
+                 lines=[[tuple(A0), tuple(A1)], [tuple(B0), tuple(B1)]], names=[a, b])
+
+
 def f_ok(g: Grid) -> np.ndarray:
     return g.f.inside & np.isfinite(g.Zd)
 
@@ -925,6 +987,14 @@ def find_lines(rm: RoofMap, frame: V.Frame, report: list | None = None) -> list[
             except (RoofMapError, ValueError) as e:
                 why["dropped"] = f"error: {e}"
                 o = None
+            if o is None and (str(why.get("kind", "")).startswith("step")
+                              or "neither" in str(why.get("dropped", "")) or "parallel" in str(why.get("dropped", ""))):
+                seg = _border(g, a, b)
+                if seg is not None:
+                    try:
+                        o = _direction_offer(g, a, b, seg, why)
+                    except (RoofMapError, ValueError):
+                        o = None
             if o is not None:
                 why["offered"] = True
                 out.append(o)
@@ -1262,6 +1332,11 @@ def why_not(before_m: float, after_m: float | None, kind: str, offered_after: fl
     """The keep rule of the underfit and shape actions on the distance alone (None = keep)."""
     if after_m is None:
         return "the DSM distance could not be measured after the edit"
+    if kind == "move_line_direction":           # an edge turned onto the building's directions: regularity,
+        if after_m > before_m + DIR_SLACK_M:     # kept while the fit to the DSM does not get much worse
+            return (f"the mean DSM distance near the edge is {after_m:.2f} m after turning it (it was {before_m:.2f} m; "
+                    f"at most {DIR_SLACK_M:g} m worse is allowed)")
+        return None
     if kind in ("split_surface", "move_line"):
         need = before_m - KEEP_GAIN * (before_m - (offered_after if offered_after is not None else before_m))
         if after_m > need + 1e-9:

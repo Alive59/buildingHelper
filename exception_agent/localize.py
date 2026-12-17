@@ -663,6 +663,16 @@ def localize_lines(model: SurfaceModel, building: dict, th: GateThresholds, fit:
                      f"distance near the ridge {o.before_m:.2f} m, {o.after_m:.2f} m after.",
                      "If the pictures show the ridge where the mesh has it (the DSM is shifted by trees or equipment), "
                      "dismiss it."]
+        elif o.how == "direction":
+            title = f"The edge between {a} and {b} runs {o.notes[0]}"
+            lines = [model.describe_surface(a), model.describe_surface(b),
+                     f"The edge between {a} and {b}, {o.notes[1]}, runs {o.notes[0]} (the outline runs along two "
+                     "directions at right angles). The first magenta line is the edge now, the second the edge turned "
+                     "about its middle onto the nearer direction.",
+                     f"Offered: turn it; each face keeps its plane, the slivers between the two lines change hands. "
+                     f"Mean distance near the edge {o.before_m:.2f} m, {o.after_m:.2f} m after (it may get a little worse: "
+                     "the edge is made regular).",
+                     "If the roof image shows the edge running as the mesh has it, dismiss it."]
         else:
             title = f"The step between {a} and {b} lies off where the DSM height drops"
             lines = [model.describe_surface(a), model.describe_surface(b),
@@ -680,7 +690,8 @@ def localize_lines(model: SurfaceModel, building: dict, th: GateThresholds, fit:
         mid = np.mean([p for ln in o.lines for p in ln], axis=0)
         out.append(Region(
             key=_key("line_" + o.how.replace(" ", "_"), (mid[0], mid[1], 0.0)), regime="lines",
-            kind="ridge_offset" if o.how == "ridge" else "step_offset", severity=o.severity, title=title,
+            kind={"ridge": "ridge_offset", "direction": "edge_direction"}.get(o.how, "step_offset"), severity=o.severity,
+            title=title,
             lines=lines, targets=[a, b], actions=["move_line"], faces=faces, labels=_surface_labels(model, [a, b]),
             bbox=(x0, y0, x1, y1), shape=_box(x0, y0, x1, y1), polylines=line3, data={"offer": o}))
     return sorted(out, key=lambda r: -r.severity)

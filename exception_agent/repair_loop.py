@@ -298,7 +298,8 @@ class RepairHarness(Harness):
                     after_m = self._distance_after(candidate, building, judged["mask"])
                     log["structure"] = {k: v for k, v in judged.items() if k != "mask"} | {"after_m_built": after_m}
                     why_not = _structure_loss(report, after, regime) or _lost_pass(report, after) or S.why_not(
-                        judged["before_m"], after_m, kind, judged.get("offered_m"))
+                        judged["before_m"], after_m, "move_line_direction" if judged.get("how") == "direction" else kind,
+                        judged.get("offered_m"))
                     change += (f"; mean DSM distance over the area {judged['before_m']:.2f} -> "
                                + (f"{after_m:.2f} m" if after_m is not None else "not measured"))
                 else:
@@ -483,7 +484,7 @@ class RepairHarness(Harness):
         lines = [np.asarray(line)[:, :2] for line in region.polylines] or RepairHarness._outline_of(region)
         what = (", the magenta outline is the part" if region.polylines else
                 ", the magenta outline is the surface" if lines else "")
-        if region.kind in ("ridge_offset", "step_offset"):
+        if region.kind in ("ridge_offset", "step_offset", "edge_direction"):
             lines = [np.asarray(line)[:, :2] for line in region.polylines]
             what = ", the magenta lines are the mesh's line and the DSM's line"
         elif region.regime == "underfit":

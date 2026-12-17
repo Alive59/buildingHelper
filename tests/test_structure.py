@@ -491,3 +491,17 @@ def test_a_level_prism_stays_level_unless_its_dsm_rises_a_metre():
         names = [k.name for k, _, _ in S.kinds_for(g, ["R1"])]
         assert names and (names == ["flat"]) != pitched, names
         assert all(K_.kind_of(n).tier == 1 for n in names)
+
+
+def test_a_step_a_few_degrees_off_the_building_directions_is_turned_onto_them():
+    rm = RoofMap([Cell("R1", shapely.Polygon([(0, 0), (11.5, 0), (12.5, 12), (0, 12)]), (0, 0, 5.0), "R1"),
+                  Cell("R2", shapely.Polygon([(11.5, 0), (20, 0), (20, 12), (12.5, 12)]), (0, 0, 7.0), "R2")], 0.0)
+    report = []
+    o, = S.find_lines(rm, frame(two_levels), report)
+    assert o.how == "direction" and o.notes[0].startswith("5 deg") and o.after_m < o.before_m
+    mesh = o.roofmap.to_mesh()
+    assert mesh.top_z_at(11.7, 1.0) == pytest.approx(5.0, abs=0.01) and mesh.top_z_at(12.3, 11.0) == pytest.approx(7.0, abs=0.01)
+    assert not sum(structure_defects(mesh).values())
+    straight = RoofMap([Cell("R1", shapely.box(0, 0, 12, 12), (0, 0, 5.0), "R1"), Cell("R2", shapely.box(12, 0, 20, 12), (0, 0, 7.0), "R2")], 0.0)
+    assert S.find_lines(straight, frame(two_levels)) == []
+    assert S.why_not(0.10, 0.12, "move_line_direction") is None and S.why_not(0.10, 0.14, "move_line_direction")
