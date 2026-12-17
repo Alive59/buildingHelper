@@ -78,8 +78,8 @@ def repair_system_prompt(threshold: float, max_faces: int, tolerance_m: float, f
                  + (": the DSM is followed, level or sloped.\n" if surfaces == "follow-dsm" else
                     ", but a part on a level roof is offered level when a level plane is valid too, and a re-plane "
                     "keeps level surfaces level and sloped ones sloped.\n") if surfaces and refine == "surfaces" else "")
-              + ("- noise regime (first after topology): a roof face under 1 m2, or a part of a face narrower than "
-                 "0.4 m (a sliver along a border, a spike where faces meet). clean_noise gives it to its neighbours.\n"
+              + ("- noise regime (first after topology): a roof face under 2 m2, or a part of a face narrower than "
+                 "0.5 m (a sliver along a border, a spike where faces meet). clean_noise gives it to its neighbours.\n"
                  if refine == "structure" else "")
               + (f"- underfit regime (after the failing sub-scores): a roof face where the DSM has two surfaces (two "
                  "planes smoothed into one, a ridge or step rounded into one face). The distance is the mean |DSM - "

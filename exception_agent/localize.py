@@ -570,8 +570,8 @@ def localize_surfaces(model: SurfaceModel, building: dict, th: GateThresholds, f
 # --- underfit faces and shape consistency (structure.py) -------------------------------------
 
 def localize_noise(model: SurfaceModel, building: dict, th: GateThresholds, fit: FitParams) -> list[Region]:
-    """Noise in the roof's faces: a face under 1 m2, a sliver along a border or a spike where faces
-    meet (parts narrower than 0.4 m). One region per face; it goes to its neighbours."""
+    """Noise in the roof's faces: a face under 2 m2, a sliver along a border or a spike where faces
+    meet (parts narrower than 0.5 m). One region per face; it goes to its neighbours."""
     from . import structure as S
     from shapely.geometry import box as _box
     out = []

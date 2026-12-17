@@ -63,8 +63,8 @@ LINE_GAIN_M = 0.03      # ... when moving it lowers the mean distance over the t
 MIN_LINE_M = 2.0        # ridges and steps shorter than this are not checked
 LINE_FACE_M2 = 2.0      # a face needs this much DSM under it for its line to be checked
 LEVEL_RISE_M = 1.0      # a level face moved at a line stays level unless its DSM plane rises this much across it
-NOISE_M2 = 1.0          # a roof face smaller than this is noise ...
-NOISE_W = 0.4           # ... and so is a part of a face narrower than this (a sliver, a spike at a junction)
+NOISE_M2 = 2.0          # a roof face smaller than this is noise ...
+NOISE_W = 0.5           # ... and so is a part of a face narrower than this (a sliver, a spike at a junction)
 NOISE_MIN_M2 = 0.02     # ... when it covers at least this much
 DIR_MIN_DEG = 3.0       # a step or other edge between prisms this far off the building's directions ...
 DIR_MAX_DEG = 25.0      # ... and at most this far (beyond, it is meant to run so) is offered a turn onto them
@@ -630,14 +630,22 @@ def _noise_offer(g: Grid, name: str) -> Offer | None:
         return None
     rm = V.copy_map(g.rm)
     pieces, gone, to = [], 0.0, []
+    cells = g.mask(name) & f.inside & np.isfinite(g.Zd)
     for q in bits:
-        best, best_len = None, 0.05
+        best, best_len, touching = None, 0.05, []
         for other in g.names:
             if other == name:
                 continue
             L = float(q.boundary.intersection(g.polygon(other).buffer(1e-3)).length)
+            if L > 0.05:
+                touching.append(other)
             if L > best_len:
                 best, best_len = other, L
+        if whole and len(touching) > 1 and cells.sum() >= 4:
+            # a small face at a junction: to the neighbour whose plane fits its DSM best
+            err = lambda o: float(np.median(np.abs(g.Zd[cells] - (g.plane(o)[0] * f.X[cells] + g.plane(o)[1] * f.Y[cells]
+                                                                   + g.plane(o)[2]))))
+            best = min(touching, key=err)
         if best is None:
             continue                    # on the outline only: left alone
         try:
