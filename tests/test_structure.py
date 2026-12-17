@@ -655,3 +655,18 @@ def test_evidence_mode_prompt_has_rough_guidance_only_when_loose():
     finally:
         S.set_agent("off")
     assert "a roof face under 2 m2" in repair_system_prompt(0.8, 10 ** 9, 0.0, surfaces="follow-dsm", refine="structure")
+
+
+def test_clean_noise_piece_numbers_are_checked_against_the_pieces_listed():
+    from types import SimpleNamespace
+    from exception_agent.actions import RejectedOutput
+    from exception_agent.localize import Region
+    from exception_agent.repair_actions import _EMPTY_PARAMS, check_in_region
+    region = Region("noise@1", "noise", "noise", 1.0, "t", [], ["R1", "R2"], ["clean_noise"], faces=[40, 41],
+                    data={"offer": SimpleNamespace(pieces=[{}, {}, {}])})
+    act = lambda faces: {"action": "clean_noise", "reason": "r", "target": None, "geometry": None, "diagnosis": None,
+                         "params": {**_EMPTY_PARAMS, "faces": faces}}
+    check_in_region(act([1, 3]), region)          # piece numbers, not mesh faces
+    check_in_region(act(None), region)
+    with pytest.raises(RejectedOutput, match="pieces 1 to 3"):
+        check_in_region(act([4]), region)

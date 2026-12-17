@@ -164,7 +164,13 @@ def check_in_region(action: dict, region: Region) -> None:
     stray = [s for s in p["surfaces"] or [] if s not in region.targets]
     if stray:
         raise RejectedOutput(f"params.surfaces names {stray}, not part of this region; its parts are {listed}")
-    stray = [f for f in p["faces"] or [] if f not in region.faces]
+    if kind == "clean_noise":                    # piece numbers, as the region lists them
+        offer = (region.data or {}).get("offer")
+        n = len(offer.pieces) if offer is not None else 0
+        stray = [f for f in p["faces"] or [] if not 1 <= f <= n]
+        if stray:
+            raise RejectedOutput(f"params.faces names pieces {stray[:10]}; this region lists pieces 1 to {n}")
+    stray = [] if kind == "clean_noise" else [f for f in p["faces"] or [] if f not in region.faces]
     if stray:
         raise RejectedOutput(f"params.faces names faces {stray[:10]} outside this region")
     if p["also"]:
