@@ -604,3 +604,13 @@ def test_hip_lines_are_made_to_run_into_the_nearest_corner_of_the_outline():
     for cx, cy in ((0.6, 0), (0.4, 12), (20, 0), (20, 12)):
         zs = sorted(q.eval(cx, cy) for q in K._planes_of(shape))
         assert zs[1] - zs[0] < 0.01, (cx, cy, zs)          # two planes meet there: a hip runs into the corner
+
+
+def test_an_outline_edge_within_a_degree_of_the_building_direction_counts_as_it():
+    f = frame(gable)
+    f.theta = math.radians(0.6)            # the mean direction, 0.6 deg off the box's edges
+    if hasattr(f, "_outline_dirs"):
+        del f._outline_dirs
+    dirs = S.outline_dirs(f)
+    assert all(min(abs((d - t + math.pi / 2) % math.pi - math.pi / 2)
+                   for t in (f.theta, f.theta + math.pi / 2)) < 1e-9 for d in dirs)

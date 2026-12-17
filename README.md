@@ -186,7 +186,8 @@ for a queue). Per building:
    plane of its DSM together with the strip it gains.
    Edge directions: a step, or an edge between prisms that is neither a ridge, hip nor valley, with a
    straight run of 2 m or more, running 1 to 25 deg off the direction of the nearest outline edge (edges
-   of 2 m or more; GT level lines follow the edge they run along, not one mean direction) is offered a
+   of 2 m or more; GT level lines follow the edge they run along, not one mean direction; an edge within
+   1 deg of the building's direction counts as that direction, which the prism fits use) is offered a
    turn about its middle onto it (each face keeps its plane), kept while the distance near it gets at
    most 0.03 m worse. Shorter edges are left as they are (LIAO 2026-12-17: only long edges).
    A prism fit whose kind would leave a face under 2 m2 or nowhere 1 m wide gives it to the face of the

@@ -73,7 +73,8 @@ DIR_MIN_DEG = 1.0       # a step or other edge between prisms this far off the n
 DIR_MAX_DEG = 25.0      # ... and at most this far (beyond, it is meant to run so) is offered a turn onto it
 DIR_LONG_M = 2.0        # ... when its straight run is at least this long (LIAO 2026-12-17: only long edges; on
                         # the 12 GT meshes, 97-99 % of level lines of 2 m or more lie within 1 deg of an outline edge)
-DIR_EDGE_M = 2.0        # outline edges at least this long give the directions
+DIR_EDGE_M = 2.0        # outline edges at least this long give the directions ...
+DIR_SAME_DEG = 1.0      # ... and one within this of the building's directions counts as that direction
 DIR_SLACK_M = 0.03      # ... kept while the distance near it gets at most this much worse
 LINE_MAX_M = 3.0        # a line this far (plan) from the DSM's is not the same line: left alone
 STEP_RISE_M = 0.5       # a border where the two faces stand this far apart in height is a step
@@ -1071,8 +1072,15 @@ def outline_dirs(f) -> list[float]:
             for e in np.diff(q, axis=0):
                 if np.hypot(*e) >= DIR_EDGE_M:
                     out.append(math.atan2(e[1], e[0]) % math.pi)
-    if not out:
-        out = [f.theta % math.pi, (f.theta + math.pi / 2) % math.pi]
+    fam = [f.theta % math.pi, (f.theta + math.pi / 2) % math.pi]
+    # an outline edge within DIR_SAME_DEG of the building's directions is that direction: the prism fits
+    # lay their lines along it, and the turns must agree with them (case03: edges 0.5-1 deg off it)
+    snapped = []
+    for r in out:
+        d = [abs((r - t + math.pi / 2) % math.pi - math.pi / 2) for t in fam]
+        k = int(np.argmin(d))
+        snapped.append(fam[k] if d[k] <= math.radians(DIR_SAME_DEG) else r)
+    out = sorted(set(snapped)) or fam
     try:
         f._outline_dirs = out
     except AttributeError:
