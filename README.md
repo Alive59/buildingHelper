@@ -184,9 +184,13 @@ for a queue). Per building:
    `dismiss` (regime `lines`). Only the parts of the two faces next to their border change hands. A level face stays
    level unless its DSM plane rises 1 m across it; a face with under 2 m2 of DSM of its own takes the
    plane of its DSM together with the strip it gains.
-   Edge directions: a step, or an edge between prisms that is neither a ridge, hip nor valley, running
-   3 to 25 deg off the building's two directions is offered a turn about its middle onto the nearer one
-   (each face keeps its plane), kept while the distance near it gets at most 0.03 m worse.
+   Edge directions: a step, or an edge between prisms that is neither a ridge, hip nor valley, with a
+   straight run of 2 m or more, running 0.5 to 25 deg off the direction of the nearest outline edge (edges
+   of 2 m or more; GT level lines follow the edge they run along, not one mean direction) is offered a
+   turn about its middle onto it (each face keeps its plane), kept while the distance near it gets at
+   most 0.03 m worse. Shorter edges are left as they are (LIAO 2026-12-17: only long edges).
+   A prism fit whose kind would leave a face under 2 m2 or nowhere 1 m wide gives it to the face of the
+   kind it shares most border with.
    `structure.find_lines(rm, frame, report)` lists every border checked and why nothing was offered.
    Noise (regime `noise`, first after topology): a roof face under 2 m2, or a part of a face narrower
    than 0.5 m (a sliver along a border, a spike where three faces meet; found by opening the face's

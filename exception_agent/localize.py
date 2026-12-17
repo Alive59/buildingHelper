@@ -697,9 +697,9 @@ def localize_lines(model: SurfaceModel, building: dict, th: GateThresholds, fit:
         elif o.how == "direction":
             title = f"The edge between {a} and {b} runs {o.notes[0]}"
             lines = [model.describe_surface(a), model.describe_surface(b),
-                     f"The edge between {a} and {b}, {o.notes[1]}, runs {o.notes[0]} (the outline runs along two "
-                     "directions at right angles). The first magenta line is the edge now, the second the edge turned "
-                     "about its middle onto the nearer direction.",
+                     f"The edge between {a} and {b}, {o.notes[1]}, runs {o.notes[0]} (roof lines of 2 m or "
+                     "more run along the outline edge nearest in direction). The first magenta line is the edge now, the "
+                     "second the edge turned about its middle onto that direction.",
                      f"Offered: turn it; each face keeps its plane, the slivers between the two lines change hands. "
                      f"Mean distance near the edge {o.before_m:.2f} m, {o.after_m:.2f} m after (it may get a little worse: "
                      "the edge is made regular).",

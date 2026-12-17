@@ -69,8 +69,11 @@ NOISE_MIN_M2 = 0.02     # ... when it covers at least this much
 SPIKE_W = 1.0           # a pointed arm of a face (a corner under SPIKE_DEG) narrower than this is a spike ...
 SPIKE_DEG = 35.0
 SPIKE_M2 = 1.5          # ... up to this size
-DIR_MIN_DEG = 3.0       # a step or other edge between prisms this far off the building's directions ...
-DIR_MAX_DEG = 25.0      # ... and at most this far (beyond, it is meant to run so) is offered a turn onto them
+DIR_MIN_DEG = 0.5       # a step or other edge between prisms this far off the nearest outline edge's direction ...
+DIR_MAX_DEG = 25.0      # ... and at most this far (beyond, it is meant to run so) is offered a turn onto it
+DIR_LONG_M = 2.0        # ... when its straight run is at least this long (LIAO 2026-12-17: only long edges; on
+                        # the 12 GT meshes, 97-99 % of level lines of 2 m or more lie within 1 deg of an outline edge)
+DIR_EDGE_M = 2.0        # outline edges at least this long give the directions
 DIR_SLACK_M = 0.03      # ... kept while the distance near it gets at most this much worse
 LINE_MAX_M = 3.0        # a line this far (plan) from the DSM's is not the same line: left alone
 STEP_RISE_M = 0.5       # a border where the two faces stand this far apart in height is a step
@@ -1054,17 +1057,50 @@ def _step_offer(g: Grid, a: str, b: str, seg, Da, Db, why: dict | None = None) -
                  lines=[[tuple(A0), tuple(A1)], new_line], names=[a, b])
 
 
+def outline_dirs(f) -> list[float]:
+    """Directions (radians, modulo pi) of the footprint's edges of DIR_EDGE_M or more; the building's
+    two directions when there are none. GT roof lines follow the edge they run along, not one mean."""
+    got = getattr(f, "_outline_dirs", None)
+    if got is not None:
+        return got
+    out = []
+    fp = getattr(f, "footprint", None)
+    for part in (getattr(fp, "geoms", [fp]) if fp is not None else []):
+        for ring in (part.exterior, *part.interiors):
+            q = np.asarray(ring.coords)[:, :2]
+            for e in np.diff(q, axis=0):
+                if np.hypot(*e) >= DIR_EDGE_M:
+                    out.append(math.atan2(e[1], e[0]) % math.pi)
+    if not out:
+        out = [f.theta % math.pi, (f.theta + math.pi / 2) % math.pi]
+    try:
+        f._outline_dirs = out
+    except AttributeError:
+        pass
+    return out
+
+
+def _off_outline(f, ang: float) -> float:
+    """Signed angle from the nearest outline direction to `ang` (radians, in (-pi/2, pi/2])."""
+    devs = [(ang - r + math.pi / 2) % math.pi - math.pi / 2 for r in outline_dirs(f)]
+    return min(devs, key=abs)
+
+
 def _direction_offer(g: Grid, a: str, b: str, seg, why: dict | None = None) -> Offer | None:
-    """An edge between two faces that are not one ridge, hip or valley (a step, a bend between prisms)
-    running a few degrees off the building's two directions: turned about its middle onto the nearer
-    one. Each face keeps its plane; only the slivers between the old and the new edge change hands."""
+    """An edge between two faces that are not one ridge, hip or valley (a step, a bend between prisms),
+    DIR_LONG_M or longer, running a little off the direction of the nearest outline edge: turned about
+    its middle onto it. Each face keeps its plane; only the slivers between the old and the new edge
+    change hands."""
     why = {} if why is None else why
     f = g.f
     shapely = _shapely()
     c, d, t0, t1, length = seg
     ang = math.atan2(d[1], d[0])
-    dev = (ang - f.theta + math.pi / 4) % (math.pi / 2) - math.pi / 4          # off the nearer building direction
+    dev = _off_outline(f, ang)                     # off the nearest outline edge's direction
     why["direction_off_deg"] = round(math.degrees(dev), 1)
+    if length < DIR_LONG_M:
+        why["direction_dropped"] = f"straight run {length:.1f} m, under {DIR_LONG_M:g} m"
+        return None
     if not (math.radians(DIR_MIN_DEG) <= abs(dev) <= math.radians(DIR_MAX_DEG)):
         return None
     m = c + 0.5 * (t0 + t1) * d
@@ -1079,14 +1115,16 @@ def _direction_offer(g: Grid, a: str, b: str, seg, why: dict | None = None) -> O
     side_a = _halfplane(m, n2)
     old = _shared(g, a, b)
     near = old.buffer(1e-2) if old is not None else hull
-    to_a = [q for q in _pieces(shapely.intersection(shapely.intersection(B, side_a), hull)) if q.intersects(near) and q.area >= 0.1]
-    to_b = [q for q in _pieces(shapely.intersection(shapely.difference(A, side_a), hull)) if q.intersects(near) and q.area >= 0.1]
+    to_a = [q for q in _pieces(shapely.intersection(shapely.intersection(B, side_a), hull)) if q.intersects(near) and q.area >= 0.005]
+    to_b = [q for q in _pieces(shapely.intersection(shapely.difference(A, side_a), hull)) if q.intersects(near) and q.area >= 0.005]
     if not to_a and not to_b:
+        why["direction_dropped"] = "nothing to move"
         return None
     moved = shapely.union_all(to_a + to_b)
     new_a = _snap(shapely.difference(shapely.union_all([A] + to_a), shapely.union_all(to_b) if to_b else shapely.Polygon()))
     new_b = _snap(shapely.difference(shapely.union_all([B] + to_b), shapely.union_all(to_a) if to_a else shapely.Polygon()))
-    if new_a.is_empty or new_b.is_empty or moved.area < 0.05:
+    if new_a.is_empty or new_b.is_empty or moved.area < 0.005:
+        why["direction_dropped"] = "nothing to move"
         return None
     if any(q.area < 0.5 for geom in (new_a, new_b) for q in _pieces(geom)):
         why["direction_dropped"] = "turning it would leave a sliver face"
@@ -1112,7 +1150,7 @@ def _direction_offer(g: Grid, a: str, b: str, seg, why: dict | None = None) -> O
     why["offered"] = True
     return Offer("line", a, rm, mask, e0, e1, float(moved.area), [tuple(B0), tuple(B1)], pieces, "direction",
                  abs(math.degrees(dev)) * length / 100.0,
-                 notes=[f"{abs(math.degrees(dev)):.0f} deg off the building's directions", f"{length:.1f} m long"],
+                 notes=[f"{abs(math.degrees(dev)):.1f} deg off the nearest outline edge", f"{length:.1f} m long"],
                  lines=[[tuple(A0), tuple(A1)], [tuple(B0), tuple(B1)]], names=[a, b])
 
 
@@ -1506,6 +1544,23 @@ def fit_prism(rm: RoofMap, frame: V.Frame, sids: list[str], kind: str) -> PrismF
     for q, _ in [p for p in pieces if p[0].area < 0.05]:
         k = max(range(len(big)), key=lambda i: big[i][0].buffer(1e-3).intersection(q).area)
         big[k][0] = _snap(big[k][0].union(q))
+    # a face of the kind under NOISE_M2, or nowhere SPIKE_W wide (a strip), would be noise in the roof:
+    # it goes to the face of the kind it shares most border with (a cut artefact, not a roof surface)
+    shp = _shapely()
+    while len(big) > 1:
+        def thin(q):
+            return q.area < NOISE_M2 or shp.buffer(shp.buffer(q, -SPIKE_W / 2, join_style="mitre"),
+                                                    SPIKE_W / 2, join_style="mitre").area < 0.05
+        k = next((i for i, (q, _) in enumerate(big) if thin(q)), None)
+        if k is None:
+            break
+        q = big[k][0]
+        border = [(float(q.boundary.intersection(o[0].buffer(1e-3)).length), i) for i, o in enumerate(big) if i != k]
+        L, j = max(border)
+        if L < 0.05:
+            break
+        big[j][0] = _snap(big[j][0].union(q))
+        del big[k]
     pieces = [(q, pl) for q, pl in big]
     steep = [math.degrees(math.atan(math.hypot(pl[0], pl[1]))) for q, pl in pieces if q.area >= 0.5]
     if steep and max(steep) > K.MAX_ROOF_DEG:

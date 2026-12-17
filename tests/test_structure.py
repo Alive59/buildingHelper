@@ -498,7 +498,7 @@ def test_a_step_a_few_degrees_off_the_building_directions_is_turned_onto_them():
                   Cell("R2", shapely.Polygon([(11.5, 0), (20, 0), (20, 12), (12.5, 12)]), (0, 0, 7.0), "R2")], 0.0)
     report = []
     o, = S.find_lines(rm, frame(two_levels), report)
-    assert o.how == "direction" and o.notes[0].startswith("5 deg") and o.after_m < o.before_m
+    assert o.how == "direction" and o.notes[0].startswith("4.8 deg off the nearest outline edge") and o.after_m < o.before_m
     mesh = o.roofmap.to_mesh()
     assert mesh.top_z_at(11.7, 1.0) == pytest.approx(5.0, abs=0.01) and mesh.top_z_at(12.3, 11.0) == pytest.approx(7.0, abs=0.01)
     assert not sum(structure_defects(mesh).values())
@@ -570,3 +570,21 @@ def test_noise_once_moved_is_not_moved_back_in_a_later_step():
     # an earlier move elsewhere, or onto another plane, does not block it
     assert S.all_noise(rm, frame(gable), [{"polygon": p["polygon"], "from_plane": (9.0, 9.0, 9.0)}]) is not None
     assert S.all_noise(rm, frame(gable), [{"polygon": shapely.box(0, 0, 1, 1), "from_plane": p["plane"]}]) is not None
+
+
+def test_a_long_edge_slightly_off_the_outline_is_turned_and_a_short_one_is_not():
+    # a step 12 m long, 1.4 deg off the outline (0.3 m over its length): turned
+    rm = RoofMap([Cell("R1", shapely.Polygon([(0, 0), (11.85, 0), (12.15, 12), (0, 12)]), (0, 0, 5.0), "R1"),
+                  Cell("R2", shapely.Polygon([(11.85, 0), (20, 0), (20, 12), (12.15, 12)]), (0, 0, 7.0), "R2")], 0.0)
+    o, = S.find_lines(rm, frame(two_levels))
+    assert o.how == "direction" and o.notes[0].startswith("1.4 deg")
+    # under 0.5 deg: left as it is
+    rm = RoofMap([Cell("R1", shapely.Polygon([(0, 0), (11.95, 0), (12.05, 12), (0, 12)]), (0, 0, 5.0), "R1"),
+                  Cell("R2", shapely.Polygon([(11.95, 0), (20, 0), (20, 12), (12.05, 12)]), (0, 0, 7.0), "R2")], 0.0)
+    assert [o for o in S.find_lines(rm, frame(two_levels)) if o.how == "direction"] == []
+    # a short step (1.5 m) 5 deg off is not turned
+    f = frame(two_levels)
+    g = S.Grid(f, rm)
+    why = {}
+    seg = (np.array([12.0, 5.0]), np.array([math.sin(math.radians(5)), math.cos(math.radians(5))]), -0.75, 0.75, 1.5)
+    assert S._direction_offer(g, "R1", "R2", seg, why) is None and "under 2 m" in why["direction_dropped"]
