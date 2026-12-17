@@ -642,6 +642,7 @@ def _noise_offer(g: Grid, name: str) -> Offer | None:
     if poly.is_empty:
         return None
     whole = poly.area < NOISE_M2
+    spikes = set()
     if whole:
         bits = _pieces(poly)
     else:
@@ -654,13 +655,15 @@ def _noise_offer(g: Grid, name: str) -> Offer | None:
             taken = shapely.union_all(bits) if bits else shapely.Polygon()
             for q in _pieces(shapely.difference(shapely.difference(poly, wide), taken)):
                 if NOISE_MIN_M2 <= q.area <= SPIKE_M2 and any(q.buffer(1e-3).contains(shapely.Point(pt)) for pt in sharp):
+                    spikes.add(len(bits))
                     bits.append(q)
     if not bits:
         return None
     rm = V.copy_map(g.rm)
-    pieces, gone, to = [], 0.0, []
-    cells = g.mask(name) & f.inside & np.isfinite(g.Zd)
-    for q in bits:
+    pieces, gone, to, n_thin, n_spike = [], 0.0, [], 0, 0
+    for k, q in enumerate(bits):
+        spike = k in spikes
+        cells = (shapely.contains_xy(q, f.X, f.Y) if not whole else g.mask(name)) & f.inside & np.isfinite(g.Zd)
         best, best_len, touching = None, 0.05, []
         for other in g.names:
             if other == name:
@@ -670,8 +673,8 @@ def _noise_offer(g: Grid, name: str) -> Offer | None:
                 touching.append(other)
             if L > best_len:
                 best, best_len = other, L
-        if whole and len(touching) > 1 and cells.sum() >= 4:
-            # a small face at a junction: to the neighbour whose plane fits its DSM best
+        if (whole or spike) and len(touching) > 1 and cells.sum() >= 4:
+            # a small face or a spike at a junction: to the neighbour whose plane fits its DSM best
             err = lambda o: float(np.median(np.abs(g.Zd[cells] - (g.plane(o)[0] * f.X[cells] + g.plane(o)[1] * f.Y[cells]
                                                                    + g.plane(o)[2]))))
             best = min(touching, key=err)
@@ -683,9 +686,11 @@ def _noise_offer(g: Grid, name: str) -> Offer | None:
             continue
         for cl in rm.last_cut:
             cl.source = best
-        pieces.append({"polygon": q, "plane": tuple(g.plane(best)), "to": best})
+        pieces.append({"polygon": q, "plane": tuple(g.plane(best)), "to": best, "spike": spike})
         gone += q.area
         to.append(best)
+        n_spike += spike
+        n_thin += not spike
     if not pieces:
         return None
     area = shapely.union_all([p["polygon"] for p in pieces])
@@ -696,7 +701,10 @@ def _noise_offer(g: Grid, name: str) -> Offer | None:
     if e0 is None or e1 is None or e1 > e0 + DIR_SLACK_M:
         return None
     what = (f"{name} is {poly.area:.2f} m2, under {NOISE_M2:g} m2" if whole else
-            f"{len(pieces)} part(s) of {name} narrower than {NOISE_W:g} m, {gone:.2f} m2")
+            f"{n_thin} part(s) of {name} narrower than {NOISE_W:g} m, {gone:.2f} m2" if not n_spike else
+            f"{n_spike} pointed arm(s) of {name} under {SPIKE_W:g} m wide, {gone:.2f} m2" if not n_thin else
+            f"{n_thin} part(s) of {name} narrower than {NOISE_W:g} m and {n_spike} pointed arm(s) under "
+            f"{SPIKE_W:g} m wide, {gone:.2f} m2")
     return Offer("noise", name, rm, mask, e0, e1, gone, None, pieces, "noise", 1.0 + gone,
                  notes=[what, "given to " + ", ".join(sorted(set(to)))],
                  lines=[[tuple(map(float, c)) for c in np.asarray(p["polygon"].exterior.coords)] for p in pieces],
@@ -716,22 +724,27 @@ def find_noise(rm: RoofMap, frame: V.Frame) -> list[Offer]:
     return sorted(out, key=lambda o: -o.severity)
 
 
-def all_noise(rm: RoofMap, frame: V.Frame) -> Offer | None:
+def all_noise(rm: RoofMap, frame: V.Frame, moved: list | None = None) -> Offer | None:
     """Every noise offer of the roof at once, as one offer: one step cleans them all. A piece is not
-    given to a face that is itself going whole, nor back to a face that gives a piece to its own face."""
+    given to a face that is itself going whole, nor back to a face that gives a piece to its own face,
+    nor moved again when it lies (half or more) where an earlier step already moved noise."""
     offers = find_noise(rm, frame)
     if not offers:
         return None
     g = Grid(frame, rm)
     shapely = _shapely()
+    before = shapely.union_all(list(moved)) if moved else None
     gone_whole = {o.sid for o in offers if o.notes[0].startswith(f"{o.sid} is ")}
     work = V.copy_map(rm)
     pieces, notes, names, gives = [], [], [], set()
     for o in offers:
+        took = len(pieces)
         for p in o.pieces:
             to = p["to"]
             if to in gone_whole or (to, o.sid) in gives:
                 continue
+            if before is not None and shapely.intersection(p["polygon"], before).area >= 0.5 * p["polygon"].area:
+                continue                # moved by an earlier step already: not back and forth
             try:
                 work.cut(p["polygon"], p["plane"], f"{to}.n", scrap_w=V.SCRAP_W)
             except RoofMapError:
@@ -740,6 +753,8 @@ def all_noise(rm: RoofMap, frame: V.Frame) -> Offer | None:
                 cl.source = to
             gives.add((o.sid, to))
             pieces.append(p)
+        if len(pieces) == took:
+            continue
         notes.append(f"{o.notes[0]}, {o.notes[1]}")
         names += [n for n in o.names if n not in names]
     if not pieces:
@@ -762,7 +777,7 @@ def noise_of(model, building: dict) -> list:
     if st is None:
         return []
     if _LAST.get("noise") is None:
-        o = all_noise(st[1], st[0])
+        o = all_noise(st[1], st[0], building.get("noise_moved"))
         _LAST["noise"] = [o] if o is not None else []
     return _LAST["noise"]
 

@@ -554,3 +554,13 @@ def test_a_pointed_arm_where_faces_meet_is_a_spike():
     assert o.names[1] == "R1" and o.pieces[0]["polygon"].area == pytest.approx(arm.area, rel=0.2)
     one = S.all_noise(rm, frame(gable))
     assert one is not None and one.after_m < one.before_m
+    assert "pointed arm(s) of R2 under 1 m wide" in o.notes[0]
+
+
+def test_noise_once_moved_is_not_moved_back_in_a_later_step():
+    arm = shapely.Polygon([(10, 6), (10.8, 6), (10.4, 3.5)])
+    rm = RoofMap([Cell("R1", shapely.difference(shapely.box(0, 0, 20, 6), arm), (0.0, T25, 5.0), "R1"),
+                  Cell("R2", shapely.union(shapely.box(0, 6, 20, 12), arm), (0.0, -T25, 5.0 + 12 * T25), "R2")], 0.0)
+    one = S.all_noise(rm, frame(gable))
+    assert one is not None
+    assert S.all_noise(rm, frame(gable), [p["polygon"] for p in one.pieces]) is None
