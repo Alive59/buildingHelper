@@ -498,7 +498,7 @@ def test_a_step_a_few_degrees_off_the_building_directions_is_turned_onto_them():
                   Cell("R2", shapely.Polygon([(11.5, 0), (20, 0), (20, 12), (12.5, 12)]), (0, 0, 7.0), "R2")], 0.0)
     report = []
     o, = S.find_lines(rm, frame(two_levels), report)
-    assert o.how == "direction" and o.notes[0].startswith("4.8 deg off the nearest outline edge") and o.after_m < o.before_m
+    assert o.how == "direction" and o.notes[0].startswith("4.8 deg off the outline's direction") and o.after_m < o.before_m
     mesh = o.roofmap.to_mesh()
     assert mesh.top_z_at(11.7, 1.0) == pytest.approx(5.0, abs=0.01) and mesh.top_z_at(12.3, 11.0) == pytest.approx(7.0, abs=0.01)
     assert not sum(structure_defects(mesh).values())

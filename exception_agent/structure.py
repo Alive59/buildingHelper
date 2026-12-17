@@ -1158,7 +1158,7 @@ def _direction_offer(g: Grid, a: str, b: str, seg, why: dict | None = None) -> O
     why["offered"] = True
     return Offer("line", a, rm, mask, e0, e1, float(moved.area), [tuple(B0), tuple(B1)], pieces, "direction",
                  abs(math.degrees(dev)) * length / 100.0,
-                 notes=[f"{abs(math.degrees(dev)):.1f} deg off the nearest outline edge", f"{length:.1f} m long"],
+                 notes=[f"{abs(math.degrees(dev)):.1f} deg off the outline's direction", f"{length:.1f} m long"],
                  lines=[[tuple(A0), tuple(A1)], [tuple(B0), tuple(B1)]], names=[a, b])
 
 
