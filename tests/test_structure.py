@@ -563,4 +563,10 @@ def test_noise_once_moved_is_not_moved_back_in_a_later_step():
                   Cell("R2", shapely.union(shapely.box(0, 6, 20, 12), arm), (0.0, -T25, 5.0 + 12 * T25), "R2")], 0.0)
     one = S.all_noise(rm, frame(gable))
     assert one is not None
-    assert S.all_noise(rm, frame(gable), [p["polygon"] for p in one.pieces]) is None
+    p, = one.pieces
+    # had an earlier step moved this place off R1's plane, giving it back to R1 is refused
+    back = [{"polygon": p["polygon"], "from_plane": p["plane"]}]
+    assert S.all_noise(rm, frame(gable), back) is None
+    # an earlier move elsewhere, or onto another plane, does not block it
+    assert S.all_noise(rm, frame(gable), [{"polygon": p["polygon"], "from_plane": (9.0, 9.0, 9.0)}]) is not None
+    assert S.all_noise(rm, frame(gable), [{"polygon": shapely.box(0, 0, 1, 1), "from_plane": p["plane"]}]) is not None

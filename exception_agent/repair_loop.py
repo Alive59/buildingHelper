@@ -320,7 +320,7 @@ class RepairHarness(Harness):
             if keep and region is not None and region.kind == "prism" and region.shape is not None:
                 building["parts_done"].append(region.shape)        # this prism is done: on to the next
             if keep and region is not None and region.regime == "noise" and (region.data or {}).get("offer") is not None:
-                building.setdefault("noise_moved", []).extend(q["polygon"] for q in region.data["offer"].pieces)
+                building.setdefault("noise_moved", []).extend(region.data["offer"].pieces)
             if keep:
                 current, report = candidate, after
                 provenance = "agent_rebuild" if kind == "rebuild_full" else (

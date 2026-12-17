@@ -194,8 +194,8 @@ for a queue). Per building:
    (a whole small face or a spike at a junction: to the neighbour whose plane fits its DSM best),
    on that neighbour's plane; kept while the distance around it gets at most 0.03 m worse. Pointed arms
    (a corner under 35 deg) up to 1 m wide and 1.5 m2 where faces meet are spikes, noise too. All the
-   noise of the roof is offered in one step; a piece lying where an earlier step already moved noise is
-   not moved again (no back and forth).
+   noise of the roof is offered in one step; a piece is not given back to the plane an earlier step took
+   it from (no back and forth), but may be cleaned again onto another face.
    Order `--refine-order parts` (default, LIAO 2026-12-16 "one part one time"): after underfit and the
    other failing sub-scores, one prism at a time, largest first: the lines between its own faces, then
    the prism itself (region `prism`, its listed kinds and the kind pictures for it alone), then the next
