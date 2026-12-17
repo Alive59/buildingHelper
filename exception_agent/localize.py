@@ -587,13 +587,13 @@ def localize_noise(model: SurfaceModel, building: dict, th: GateThresholds, fit:
         area = S._shapely().union_all([p["polygon"] for p in o.pieces])
         out.append(Region(
             key=_key("noise", (*area.representative_point().coords[0], 0.0)), regime="noise", kind="noise",
-            severity=o.severity, title=f"Noise in {o.sid}: {o.notes[0]}",
-            lines=[model.describe_surface(o.sid),
-                   f"{o.notes[0]}: too small or too thin to be a roof surface (a leftover of earlier cuts or of the "
-                   f"fitting). The magenta outlines are the parts.",
-                   f"Offered: the parts are {o.notes[1]} (the neighbour each shares most border with), on its plane. "
-                   f"Mean distance to the DSM around them {o.before_m:.2f} m, {o.after_m:.2f} m after.",
-                   "If the pictures show a real roof part there, dismiss it."],
+            severity=o.severity, title=f"Noise in the roof: {len(o.notes)} face(s) with parts too small or too thin",
+            lines=["Parts too small or too thin to be roof surfaces (leftovers of earlier cuts or of the fitting): "
+                   "faces under 2 m2, parts narrower than 0.5 m, pointed arms under 1 m wide where faces meet. The "
+                   "magenta outlines are the parts:", *("- " + n for n in o.notes),
+                   f"Offered: all of them at once, each to the neighbour named, on its plane. Mean distance to the "
+                   f"DSM around them {o.before_m:.2f} m, {o.after_m:.2f} m after.",
+                   "If the pictures show a real roof part among them, dismiss it."],
             targets=names, actions=["clean_noise"], faces=[f for n in names for f in model.surfaces[n].faces],
             labels=_surface_labels(model, names), bbox=(x0, y0, x1, y1), shape=area, polylines=line3,
             data={"offer": o}))

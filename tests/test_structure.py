@@ -543,3 +543,14 @@ def test_a_small_face_at_a_junction_goes_to_the_neighbour_whose_plane_fits_its_d
     truth = lambda x, y: np.where(inside(x, y), np.where(x < 4, 5.0, gable(x, y)), 0.0)
     o = {o.sid: o for o in S.find_noise(rm, frame(truth))}["R3"]
     assert o.notes[0].startswith("R3 is 1.50 m2") and o.names[1] in ("R1", "R2") and o.after_m <= o.before_m + 0.03
+
+
+def test_a_pointed_arm_where_faces_meet_is_a_spike():
+    # R2 reaches into R1 with an arm 0.8 m wide that runs to a point
+    arm = shapely.Polygon([(10, 6), (10.8, 6), (10.4, 3.5)])
+    rm = RoofMap([Cell("R1", shapely.difference(shapely.box(0, 0, 20, 6), arm), (0.0, T25, 5.0), "R1"),
+                  Cell("R2", shapely.union(shapely.box(0, 6, 20, 12), arm), (0.0, -T25, 5.0 + 12 * T25), "R2")], 0.0)
+    o = {o.sid: o for o in S.find_noise(rm, frame(gable))}["R2"]
+    assert o.names[1] == "R1" and o.pieces[0]["polygon"].area == pytest.approx(arm.area, rel=0.2)
+    one = S.all_noise(rm, frame(gable))
+    assert one is not None and one.after_m < one.before_m

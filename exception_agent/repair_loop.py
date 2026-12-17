@@ -536,7 +536,7 @@ class RepairHarness(Harness):
                 rm = offer.roofmap
                 judged = {"before_m": offer.before_m, "offered_m": offer.after_m, "mask": offer.mask,
                           "kind": offer.kind, "how": offer.how}
-                notes = [(f"{offer.sid}: noise {offer.notes[1]}" if offer.kind == "noise" else
+                notes = [("noise cleaned: " + "; ".join(offer.notes) if offer.kind == "noise" else
                           f"{' and '.join(offer.names)}: the {offer.how} moved to the DSM's line" if offer.kind == "line" else
                           f"{offer.sid} split into {len(offer.pieces)} pieces as offered" if offer.kind == "split" else
                           f"{offer.sid} given to " + " and ".join(sorted({q['to'] for q in offer.pieces})))]

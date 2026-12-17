@@ -66,6 +66,9 @@ LEVEL_RISE_M = 1.0      # a level face moved at a line stays level unless its DS
 NOISE_M2 = 2.0          # a roof face smaller than this is noise ...
 NOISE_W = 0.5           # ... and so is a part of a face narrower than this (a sliver, a spike at a junction)
 NOISE_MIN_M2 = 0.02     # ... when it covers at least this much
+SPIKE_W = 1.0           # a pointed arm of a face (a corner under SPIKE_DEG) narrower than this is a spike ...
+SPIKE_DEG = 35.0
+SPIKE_M2 = 1.5          # ... up to this size
 DIR_MIN_DEG = 3.0       # a step or other edge between prisms this far off the building's directions ...
 DIR_MAX_DEG = 25.0      # ... and at most this far (beyond, it is meant to run so) is offered a turn onto them
 DIR_SLACK_M = 0.03      # ... kept while the distance near it gets at most this much worse
@@ -611,6 +614,24 @@ def find_underfit(rm: RoofMap, frame: V.Frame) -> list[Offer]:
 
 # --- noise: tiny faces, slivers and spikes ----------------------------------------------------
 
+def _sharp_corners(poly, deg: float) -> list:
+    """Corners of the outline whose inside angle is under `deg` (the tips of spikes)."""
+    out = []
+    for ring in [poly.exterior] if poly.geom_type == "Polygon" else [p.exterior for p in poly.geoms]:
+        q = np.asarray(ring.coords)[:-1, :2]
+        n = len(q)
+        if n < 3:
+            continue
+        for k in range(n):
+            u, w = q[k - 1] - q[k], q[(k + 1) % n] - q[k]
+            nu, nw = np.hypot(*u), np.hypot(*w)
+            if nu < 1e-6 or nw < 1e-6:
+                continue
+            if math.degrees(math.acos(max(-1.0, min(1.0, float(u @ w) / (nu * nw))))) < deg:
+                out.append(tuple(q[k]))
+    return out
+
+
 def _noise_offer(g: Grid, name: str) -> Offer | None:
     """A face under NOISE_M2, or the parts of a face narrower than NOISE_W (a sliver along a border, a
     spike where three faces meet): each goes to the neighbour it shares most border with, on that
@@ -626,6 +647,14 @@ def _noise_offer(g: Grid, name: str) -> Offer | None:
     else:
         opened = shapely.intersection(poly.buffer(-NOISE_W / 2, join_style="mitre").buffer(NOISE_W / 2, join_style="mitre"), poly)
         bits = [q for q in _pieces(shapely.difference(poly, opened)) if q.area >= NOISE_MIN_M2]
+        # spikes: pointed arms up to SPIKE_W wide, where lines meet at a junction
+        sharp = [pt for pt in _sharp_corners(poly, SPIKE_DEG)]
+        if sharp:
+            wide = shapely.intersection(poly.buffer(-SPIKE_W / 2, join_style="mitre").buffer(SPIKE_W / 2, join_style="mitre"), poly)
+            taken = shapely.union_all(bits) if bits else shapely.Polygon()
+            for q in _pieces(shapely.difference(shapely.difference(poly, wide), taken)):
+                if NOISE_MIN_M2 <= q.area <= SPIKE_M2 and any(q.buffer(1e-3).contains(shapely.Point(pt)) for pt in sharp):
+                    bits.append(q)
     if not bits:
         return None
     rm = V.copy_map(g.rm)
@@ -687,12 +716,54 @@ def find_noise(rm: RoofMap, frame: V.Frame) -> list[Offer]:
     return sorted(out, key=lambda o: -o.severity)
 
 
+def all_noise(rm: RoofMap, frame: V.Frame) -> Offer | None:
+    """Every noise offer of the roof at once, as one offer: one step cleans them all. A piece is not
+    given to a face that is itself going whole, nor back to a face that gives a piece to its own face."""
+    offers = find_noise(rm, frame)
+    if not offers:
+        return None
+    g = Grid(frame, rm)
+    shapely = _shapely()
+    gone_whole = {o.sid for o in offers if o.notes[0].startswith(f"{o.sid} is ")}
+    work = V.copy_map(rm)
+    pieces, notes, names, gives = [], [], [], set()
+    for o in offers:
+        for p in o.pieces:
+            to = p["to"]
+            if to in gone_whole or (to, o.sid) in gives:
+                continue
+            try:
+                work.cut(p["polygon"], p["plane"], f"{to}.n", scrap_w=V.SCRAP_W)
+            except RoofMapError:
+                continue
+            for cl in work.last_cut:
+                cl.source = to
+            gives.add((o.sid, to))
+            pieces.append(p)
+        notes.append(f"{o.notes[0]}, {o.notes[1]}")
+        names += [n for n in o.names if n not in names]
+    if not pieces:
+        return None
+    area = shapely.union_all([p["polygon"] for p in pieces])
+    f = g.f
+    mask = shapely.contains_xy(area.buffer(0.75), f.X, f.Y) & f.inside & ~f.edge & np.isfinite(f.Z)
+    after = Grid(f, work)
+    e0, e1 = (g.distance(mask), after.distance(mask)) if mask.sum() >= 3 else (0.0, 0.0)
+    if e0 is None or e1 is None or e1 > e0 + DIR_SLACK_M:
+        return None
+    return Offer("noise", offers[0].sid, work, mask, e0, e1, float(area.area), None, pieces, "noise",
+                 1.0 + float(area.area), notes=notes,
+                 lines=[[tuple(map(float, c)) for c in np.asarray(q.exterior.coords)] for p in pieces
+                        for q in _pieces(p["polygon"])], names=names)
+
+
 def noise_of(model, building: dict) -> list:
     st = state_of(model, building)
     if st is None:
         return []
     if _LAST.get("noise") is None:
-        _LAST["noise"] = find_noise(st[1], st[0])
+        o = all_noise(st[1], st[0])
+        _LAST["noise"] = [o] if o is not None else []
     return _LAST["noise"]
 
 
