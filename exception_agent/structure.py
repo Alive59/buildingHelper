@@ -63,6 +63,9 @@ LINE_GAIN_M = 0.03      # ... when moving it lowers the mean distance over the t
 MIN_LINE_M = 2.0        # ridges and steps shorter than this are not checked
 LINE_FACE_M2 = 2.0      # a face needs this much DSM under it for its line to be checked
 LEVEL_RISE_M = 1.0      # a level face moved at a line stays level unless its DSM plane rises this much across it
+NOISE_M2 = 1.0          # a roof face smaller than this is noise ...
+NOISE_W = 0.4           # ... and so is a part of a face narrower than this (a sliver, a spike at a junction)
+NOISE_MIN_M2 = 0.02     # ... when it covers at least this much
 DIR_MIN_DEG = 3.0       # a step or other edge between prisms this far off the building's directions ...
 DIR_MAX_DEG = 25.0      # ... and at most this far (beyond, it is meant to run so) is offered a turn onto them
 DIR_SLACK_M = 0.03      # ... kept while the distance near it gets at most this much worse
@@ -215,7 +218,7 @@ def state_of(model, building: dict) -> tuple[V.Frame, RoofMap, Grid] | None:
     if _LAST.get("key") != key:
         rm = RoofMap.from_model(model)
         _LAST.clear()
-        _LAST.update(key=key, value=(frame, rm, Grid(frame, rm)), underfit=None, lines=None, kinds={})
+        _LAST.update(key=key, value=(frame, rm, Grid(frame, rm)), underfit=None, lines=None, kinds={}, noise=None)
     return _LAST["value"]
 
 
@@ -604,6 +607,85 @@ def find_underfit(rm: RoofMap, frame: V.Frame) -> list[Offer]:
         if o is not None:
             out.append(o)
     return sorted(out, key=lambda o: -o.severity)
+
+
+# --- noise: tiny faces, slivers and spikes ----------------------------------------------------
+
+def _noise_offer(g: Grid, name: str) -> Offer | None:
+    """A face under NOISE_M2, or the parts of a face narrower than NOISE_W (a sliver along a border, a
+    spike where three faces meet): each goes to the neighbour it shares most border with, on that
+    neighbour's plane."""
+    shapely = _shapely()
+    f = g.f
+    poly = g.polygon(name)
+    if poly.is_empty:
+        return None
+    whole = poly.area < NOISE_M2
+    if whole:
+        bits = _pieces(poly)
+    else:
+        opened = shapely.intersection(poly.buffer(-NOISE_W / 2, join_style="mitre").buffer(NOISE_W / 2, join_style="mitre"), poly)
+        bits = [q for q in _pieces(shapely.difference(poly, opened)) if q.area >= NOISE_MIN_M2]
+    if not bits:
+        return None
+    rm = V.copy_map(g.rm)
+    pieces, gone, to = [], 0.0, []
+    for q in bits:
+        best, best_len = None, 0.05
+        for other in g.names:
+            if other == name:
+                continue
+            L = float(q.boundary.intersection(g.polygon(other).buffer(1e-3)).length)
+            if L > best_len:
+                best, best_len = other, L
+        if best is None:
+            continue                    # on the outline only: left alone
+        try:
+            rm.cut(q, tuple(g.plane(best)), f"{best}.n", scrap_w=V.SCRAP_W)
+        except RoofMapError:
+            continue
+        for cl in rm.last_cut:
+            cl.source = best
+        pieces.append({"polygon": q, "plane": tuple(g.plane(best)), "to": best})
+        gone += q.area
+        to.append(best)
+    if not pieces:
+        return None
+    area = shapely.union_all([p["polygon"] for p in pieces])
+    inn = shapely.contains_xy(area.buffer(0.75), f.X, f.Y)
+    mask = inn & f.inside & ~f.edge & np.isfinite(f.Z)
+    after = Grid(f, rm)
+    e0, e1 = (g.distance(mask), after.distance(mask)) if mask.sum() >= 3 else (0.0, 0.0)
+    if e0 is None or e1 is None or e1 > e0 + DIR_SLACK_M:
+        return None
+    what = (f"{name} is {poly.area:.2f} m2, under {NOISE_M2:g} m2" if whole else
+            f"{len(pieces)} part(s) of {name} narrower than {NOISE_W:g} m, {gone:.2f} m2")
+    return Offer("noise", name, rm, mask, e0, e1, gone, None, pieces, "noise", 1.0 + gone,
+                 notes=[what, "given to " + ", ".join(sorted(set(to)))],
+                 lines=[[tuple(map(float, c)) for c in np.asarray(p["polygon"].exterior.coords)] for p in pieces],
+                 names=[name, *sorted(set(to))])
+
+
+def find_noise(rm: RoofMap, frame: V.Frame) -> list[Offer]:
+    g = Grid(frame, rm)
+    out = []
+    for name in g.names:
+        try:
+            o = _noise_offer(g, name)
+        except (RoofMapError, ValueError):
+            o = None
+        if o is not None:
+            out.append(o)
+    return sorted(out, key=lambda o: -o.severity)
+
+
+def noise_of(model, building: dict) -> list:
+    st = state_of(model, building)
+    if st is None:
+        return []
+    if _LAST.get("noise") is None:
+        _LAST["noise"] = find_noise(st[1], st[0])
+    return _LAST["noise"]
 
 
 # --- ridge and step positions -----------------------------------------------------------------
@@ -1335,7 +1417,7 @@ def why_not(before_m: float, after_m: float | None, kind: str, offered_after: fl
     """The keep rule of the underfit and shape actions on the distance alone (None = keep)."""
     if after_m is None:
         return "the DSM distance could not be measured after the edit"
-    if kind == "move_line_direction":           # an edge turned onto the building's directions: regularity,
+    if kind in ("move_line_direction", "clean_noise"):           # an edge turned onto the building's directions: regularity,
         if after_m > before_m + DIR_SLACK_M:     # kept while the fit to the DSM does not get much worse
             return (f"the mean DSM distance near the edge is {after_m:.2f} m after turning it (it was {before_m:.2f} m; "
                     f"at most {DIR_SLACK_M:g} m worse is allowed)")

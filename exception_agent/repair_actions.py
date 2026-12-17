@@ -18,7 +18,7 @@ _ROOF_KINDS = [k.name for k in _KINDS]
 
 FOOTPRINT_ACTIONS = ("clip_to_footprint", "extend_to_footprint")     # footprint_fix.py: act on the region's area
 SURFACE_ACTIONS = ("build_part", "replane_surface")                   # valid.py + roofmap.py: what the DSM proposes
-STRUCTURE_ACTIONS = ("split_surface", "fit_prism", "move_line")                    # structure.py + roofmap.py: underfit, shape
+STRUCTURE_ACTIONS = ("split_surface", "fit_prism", "move_line", "clean_noise")                    # structure.py + roofmap.py: underfit, shape
 OTHER_ACTIONS = ("dismiss", "rebuild_full", "give_up")
 REPAIR_ACTIONS = LOCAL_ACTIONS + FOOTPRINT_ACTIONS + SURFACE_ACTIONS + STRUCTURE_ACTIONS + OTHER_ACTIONS
 
@@ -94,6 +94,9 @@ ACTION_HELP = {
     "move_line": ("No target. The ridge or step moves to where the DSM has it, as the region offers (the second "
                   "magenta line). Kept when the mean distance to the DSM near the line falls as offered and the solid "
                   "stays closed."),
+    "clean_noise": ("No target. The tiny face, sliver or spike goes to the neighbours the region names, on their "
+                    "planes, as offered. Kept while the mean distance to the DSM around it gets at most a little "
+                    "worse and the solid stays closed."),
     "fit_prism": ("`params.surfaces`: every roof face that makes one prism, one or many (they must form one connected area). "
                   '`params.by`: one of the roof kinds the region lists for that prism (PLATEAU roof types, by name). '
                   "They are replaced by that kind fitted to the DSM over their area, along the building's directions, "

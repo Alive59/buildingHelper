@@ -78,6 +78,9 @@ def repair_system_prompt(threshold: float, max_faces: int, tolerance_m: float, f
                  + (": the DSM is followed, level or sloped.\n" if surfaces == "follow-dsm" else
                     ", but a part on a level roof is offered level when a level plane is valid too, and a re-plane "
                     "keeps level surfaces level and sloped ones sloped.\n") if surfaces and refine == "surfaces" else "")
+              + ("- noise regime (first after topology): a roof face under 1 m2, or a part of a face narrower than "
+                 "0.4 m (a sliver along a border, a spike where faces meet). clean_noise gives it to its neighbours.\n"
+                 if refine == "structure" else "")
               + (f"- underfit regime (after the failing sub-scores): a roof face where the DSM has two surfaces (two "
                  "planes smoothed into one, a ridge or step rounded into one face). The distance is the mean |DSM - "
                  f"mesh roof| over the face, with the DSM taken as medians over {S.DENOISE_M:g} m. split_surface is "
@@ -141,7 +144,7 @@ class RepairHarness(Harness):
             self.localizer_errors.append(f"{bid}: surfaces: {e}")
             mode = None
         parts = self.budget.refine_order == "parts"
-        extra = ({"structure": ["underfit", "parts", "lines"] if parts else ["underfit", "lines", "shape"],
+        extra = ({"structure": ["noise", "underfit", "parts", "lines"] if parts else ["noise", "underfit", "lines", "shape"],
                   "surfaces": ["surfaces"]}.get(self.budget.refine, []) if mode else [])
         building = {**building, "surfaces_mode": mode, "refine_regimes": extra,
                     "refine_order": self.budget.refine_order if self.budget.refine == "structure" else None,
@@ -298,7 +301,8 @@ class RepairHarness(Harness):
                     after_m = self._distance_after(candidate, building, judged["mask"])
                     log["structure"] = {k: v for k, v in judged.items() if k != "mask"} | {"after_m_built": after_m}
                     why_not = _structure_loss(report, after, regime) or _lost_pass(report, after) or S.why_not(
-                        judged["before_m"], after_m, "move_line_direction" if judged.get("how") == "direction" else kind,
+                        judged["before_m"], after_m, "move_line_direction" if judged.get("how") == "direction" else
+                        "clean_noise" if judged.get("how") == "noise" else kind,
                         judged.get("offered_m"))
                     change += (f"; mean DSM distance over the area {judged['before_m']:.2f} -> "
                                + (f"{after_m:.2f} m" if after_m is not None else "not measured"))
@@ -478,7 +482,7 @@ class RepairHarness(Harness):
     @staticmethod
     def _dsm_closeup(building: dict, region: Region, path: Path) -> list[tuple[str, str]]:
         """For a surfaces region: the DSM around it at its native pixel size."""
-        if region.regime not in ("surfaces", "underfit", "lines", "parts") or region.bbox is None or \
+        if region.regime not in ("surfaces", "underfit", "lines", "parts", "noise") or region.bbox is None or \
                 region.kind == "prism":
             return []
         lines = [np.asarray(line)[:, :2] for line in region.polylines] or RepairHarness._outline_of(region)
@@ -524,14 +528,16 @@ class RepairHarness(Harness):
         """split_surface / fit_prism: the roof map is edited and the solid made again from it."""
         kind, p = action["action"], action["params"]
         try:
-            if kind in ("split_surface", "move_line"):
+            if kind in ("split_surface", "move_line", "clean_noise"):
                 offer = (region.data or {}).get("offer")
-                if offer is None or (kind == "move_line") != (offer.kind == "line"):
+                want = {"move_line": "line", "clean_noise": "noise"}.get(kind)
+                if offer is None or (offer.kind == want if want else offer.kind not in ("line", "noise")) is False:
                     raise FixError(f"{kind} works on a region that offers it; this region does not")
                 rm = offer.roofmap
                 judged = {"before_m": offer.before_m, "offered_m": offer.after_m, "mask": offer.mask,
                           "kind": offer.kind, "how": offer.how}
-                notes = [(f"{' and '.join(offer.names)}: the {offer.how} moved to the DSM's line" if offer.kind == "line" else
+                notes = [(f"{offer.sid}: noise {offer.notes[1]}" if offer.kind == "noise" else
+                          f"{' and '.join(offer.names)}: the {offer.how} moved to the DSM's line" if offer.kind == "line" else
                           f"{offer.sid} split into {len(offer.pieces)} pieces as offered" if offer.kind == "split" else
                           f"{offer.sid} given to " + " and ".join(sorted({q['to'] for q in offer.pieces})))]
             else:
@@ -769,6 +775,8 @@ class RepairHarness(Harness):
                 low = ("valid surfaces in the DSM" + (
                     f": {v['valid']} of {v['surfaces']} roof surfaces are valid, q_valid {v['q_valid']:.2f}"
                     if v.get("q_valid") is not None else ""))
+            if regime == "noise":
+                low = "noise: faces too small or too thin to be roof surfaces"
             if regime == "underfit":
                 low = "underfit faces: one mesh face where the DSM has two surfaces"
             elif regime == "shape":

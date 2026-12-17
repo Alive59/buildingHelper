@@ -188,6 +188,10 @@ for a queue). Per building:
    3 to 25 deg off the building's two directions is offered a turn about its middle onto the nearer one
    (each face keeps its plane), kept while the distance near it gets at most 0.03 m worse.
    `structure.find_lines(rm, frame, report)` lists every border checked and why nothing was offered.
+   Noise (regime `noise`, first after topology): a roof face under 1 m2, or a part of a face narrower
+   than 0.4 m (a sliver along a border, a spike where three faces meet; found by opening the face's
+   outline), is offered as `clean_noise`: each part goes to the neighbour it shares most border with,
+   on that neighbour's plane; kept while the distance around it gets at most 0.03 m worse.
    Order `--refine-order parts` (default, LIAO 2026-12-16 "one part one time"): after underfit and the
    other failing sub-scores, one prism at a time, largest first: the lines between its own faces, then
    the prism itself (region `prism`, its listed kinds and the kind pictures for it alone), then the next

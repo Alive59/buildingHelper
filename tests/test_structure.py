@@ -505,3 +505,29 @@ def test_a_step_a_few_degrees_off_the_building_directions_is_turned_onto_them():
     straight = RoofMap([Cell("R1", shapely.box(0, 0, 12, 12), (0, 0, 5.0), "R1"), Cell("R2", shapely.box(12, 0, 20, 12), (0, 0, 7.0), "R2")], 0.0)
     assert S.find_lines(straight, frame(two_levels)) == []
     assert S.why_not(0.10, 0.12, "move_line_direction") is None and S.why_not(0.10, 0.14, "move_line_direction")
+
+
+def test_tiny_faces_slivers_and_spikes_are_offered_to_their_neighbours():
+    g6 = 5.0 + 6 * T25
+    rm = RoofMap([Cell("R1", shapely.box(0, 0, 20, 5.9), (0.0, T25, 5.0), "R1"),
+                  Cell("R3", shapely.box(0, 5.9, 20, 6.1), (0.0, 0.0, g6), "R3"),            # a sliver 0.2 m wide
+                  Cell("R2", shapely.Polygon([(0, 6.1), (20, 6.1), (20, 12), (0.7, 12), (0.7, 11.3), (0, 11.3)]),
+                       (0.0, -T25, 5.0 + 12 * T25), "R2"),
+                  Cell("R4", shapely.box(0, 11.3, 0.7, 12), (0.0, 0.0, 5.0), "R4")], 0.0)    # a face of 0.49 m2
+    offers = {o.sid: o for o in S.find_noise(rm, frame(gable))}
+    assert set(offers) == {"R3", "R4"}
+    assert offers["R4"].notes[0].startswith("R4 is 0.49 m2") and offers["R4"].names == ["R4", "R2"]
+    assert "narrower than 0.4 m" in offers["R3"].notes[0]
+    mesh = offers["R3"].roofmap.to_mesh()
+    assert not sum(structure_defects(mesh).values())
+    assert S.find_noise(lopsided(), frame(gable)) == []
+
+
+def test_the_loop_cleans_noise_first(tmp_path):
+    rm = RoofMap([Cell("R1", shapely.box(0, 0, 20, 6), (0.0, T25, 5.0), "R1"),
+                  Cell("R2", shapely.Polygon([(0, 6), (20, 6), (20, 12), (0.7, 12), (0.7, 11.3), (0, 11.3)]),
+                       (0.0, -T25, 5.0 + 12 * T25), "R2"),
+                  Cell("R4", shapely.box(0, 11.3, 0.7, 12), (0.0, 0.0, 5.2), "R4")], 0.0)
+    outcome, steps, final = run(tmp_path, gable, [], rm, llm=AcceptLLM())
+    assert steps[0]["regime"] == "noise" and steps[0]["result"] == "kept"
+    assert "noise regime" in steps[0]["prompt"][0]["content"]

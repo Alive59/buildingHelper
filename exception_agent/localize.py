@@ -569,6 +569,37 @@ def localize_surfaces(model: SurfaceModel, building: dict, th: GateThresholds, f
 
 # --- underfit faces and shape consistency (structure.py) -------------------------------------
 
+def localize_noise(model: SurfaceModel, building: dict, th: GateThresholds, fit: FitParams) -> list[Region]:
+    """Noise in the roof's faces: a face under 1 m2, a sliver along a border or a spike where faces
+    meet (parts narrower than 0.4 m). One region per face; it goes to its neighbours."""
+    from . import structure as S
+    from shapely.geometry import box as _box
+    out = []
+    for o in S.noise_of(model, building):
+        if o.sid not in model.surfaces:
+            continue
+        names = [n for n in o.names if n in model.surfaces]
+        pts = [p for ln in o.lines for p in ln]
+        x0, y0 = min(p[0] for p in pts) - 2, min(p[1] for p in pts) - 2
+        x1, y1 = max(p[0] for p in pts) + 2, max(p[1] for p in pts) + 2
+        z = lambda x, y: float(model.plane_z(o.sid, x, y) or 0.0)
+        line3 = [np.array([[x, y, z(x, y)] for x, y in ln]) for ln in o.lines if len(ln) >= 2]
+        area = S._shapely().union_all([p["polygon"] for p in o.pieces])
+        out.append(Region(
+            key=_key("noise", (*area.representative_point().coords[0], 0.0)), regime="noise", kind="noise",
+            severity=o.severity, title=f"Noise in {o.sid}: {o.notes[0]}",
+            lines=[model.describe_surface(o.sid),
+                   f"{o.notes[0]}: too small or too thin to be a roof surface (a leftover of earlier cuts or of the "
+                   f"fitting). The magenta outlines are the parts.",
+                   f"Offered: the parts are {o.notes[1]} (the neighbour each shares most border with), on its plane. "
+                   f"Mean distance to the DSM around them {o.before_m:.2f} m, {o.after_m:.2f} m after.",
+                   "If the pictures show a real roof part there, dismiss it."],
+            targets=names, actions=["clean_noise"], faces=[f for n in names for f in model.surfaces[n].faces],
+            labels=_surface_labels(model, names), bbox=(x0, y0, x1, y1), shape=area, polylines=line3,
+            data={"offer": o}))
+    return sorted(out, key=lambda r: -r.severity)
+
+
 def localize_underfit(model: SurfaceModel, building: dict, th: GateThresholds, fit: FitParams) -> list[Region]:
     """One region per roof face that the DSM shows to be two surfaces: two planes along one
     straight line (a fold or a step), or a narrow face where its neighbours meet (a rounded
@@ -842,7 +873,7 @@ def localize_shape(model: SurfaceModel, building: dict, th: GateThresholds, fit:
 LOCALIZERS = {"topology": localize_topology, "position": localize_position, "geometry": localize_geometry,
               "walls": localize_walls, "regularity": localize_regularity, "face budget": localize_faces,
               "surfaces": localize_surfaces, "underfit": localize_underfit, "lines": localize_lines,
-              "shape": localize_shape, "parts": localize_parts}
+              "shape": localize_shape, "parts": localize_parts, "noise": localize_noise}
 
 
 def localize(regime: str, model: SurfaceModel, building: dict, th: GateThresholds = GateThresholds(),
