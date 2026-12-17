@@ -192,7 +192,8 @@ for a queue). Per building:
    A prism fit whose kind would leave a face under 2 m2 or nowhere 1 m wide gives it to the face of the
    kind it shares most border with.
    Hip kinds (hip, irimoya, pyramid): after the fit, each end plane is turned about the top of its hips
-   so that a hip line reaching the outline within 1 m of one of its real corners runs into that corner
+   so that a hip line the built roof has (the end plane and the side are the roof just inside the
+   outline there; level ends are left) reaching the outline within 1 m of a real corner runs into it
    (LIAO 2026-12-17; `roofkinds.snap_hips`). Tying the eave heights instead aims the hips at the corners
    of the bounding rectangle, which on notched outlines lie off the roof (tried in a5ef304).
    `structure.find_lines(rm, frame, report)` lists every border checked and why nothing was offered.

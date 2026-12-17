@@ -809,6 +809,8 @@ def snap_hips(shape, c: Ctx, max_m: float = HIP_SNAP_M) -> list:
     bd = area.boundary
     moved = []
     for q in ends:
+        if math.degrees(math.atan(math.hypot(q.p[0], q.p[1]))) < 5.0:
+            continue                    # a level end is no hip end
         top = None
         try:
             M = np.array([[*s_.p[:2], -1.0] for s_ in (sides[0], sides[1], q)])
@@ -832,7 +834,14 @@ def snap_hips(shape, c: Ctx, max_m: float = HIP_SNAP_M) -> list:
             h = min(cand, key=lambda h: float(np.hypot(*(h - top[:2]))))
             k = int(np.argmin(np.hypot(*(ring - h).T)))
             dist = float(np.hypot(*(ring[k] - h)))
-            snap = 1e-3 < dist <= max_m
+            # only a hip the built roof has: just inside the outline, on the hip, the roof is this end
+            # plane and this side (not another face over them, not a cut-away end)
+            u = (top[:2] - h) / max(1e-9, float(np.hypot(*(top[:2] - h))))
+            p_in = h + 0.3 * u
+            built = (area.buffer(-0.05).contains(shapely.Point(*p_in)) and
+                     abs(float(shape.eval(p_in[0], p_in[1])) - q.eval(*p_in)) < 0.02 and
+                     abs(q.eval(*p_in) - sd.eval(*p_in)) < 0.05)
+            snap = built and 1e-3 < dist <= max_m
             at = ring[k] if snap else h
             pts.append((float(at[0]), float(at[1]), float(sd.eval(*at))))
             gain.append(dist if snap else 0.0)
