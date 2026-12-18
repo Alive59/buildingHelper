@@ -25,7 +25,8 @@ from .config import Budget, RepairBudget, NO_FACE_LIMIT, GateThresholds
 from .gate import SCORERS, make_gate
 from .harness import Harness
 from .import_cases import import_case
-from .llm import ANTHROPIC_MODEL, EFFORTS, AcceptLLM, AnthropicLLM, LLMError, OpenAICompatLLM, StubLLM
+from .llm import (ANTHROPIC_MODEL, EFFORTS, AcceptLLM, AnthropicLLM, ClaudeCodeLLM, HandoffLLM, LLMError,
+                  OpenAICompatLLM, StubLLM)
 from . import valid as V
 
 DEFAULT_MODEL = "Qwen3.8-Flash-Next"
@@ -117,7 +118,7 @@ def run(a: argparse.Namespace) -> Path:
         make_gate(a.scorer)  # check the scorer can load before anything runs
     except ImportError as e:
         raise SetupError(str(e)) from e
-    online = a.llm == "anthropic"
+    online = a.llm in ("anthropic", "claude-code")
     a.model = a.model or (ANTHROPIC_MODEL if online else DEFAULT_MODEL)
     a.max_tokens = a.max_tokens or (16000 if online else 2048)   # online: thinking counts against it
     if not online:
@@ -127,14 +128,16 @@ def run(a: argparse.Namespace) -> Path:
     claude = None
     if online:
         try:
-            claude = AnthropicLLM(a.model, a.api_key, a.base_url, a.json_mode, effort=a.effort,
-                                  max_tokens=a.max_tokens, vision=not a.no_vision, fallbacks=not a.no_fallback)
+            claude = (ClaudeCodeLLM(a.model, a.json_mode, effort=a.effort, vision=not a.no_vision)
+                      if a.llm == "claude-code" else
+                      AnthropicLLM(a.model, a.api_key, a.base_url, a.json_mode, effort=a.effort,
+                                   max_tokens=a.max_tokens, vision=not a.no_vision, fallbacks=not a.no_fallback))
         except ImportError as e:
             raise SetupError(str(e)) from e
         except Exception as e:      # the SDK found no credentials
             raise SetupError(f"{e}. Run `ant auth login` or set ANTHROPIC_API_KEY.") from e
     if online and not a.skip_preflight:
-        print(f"[1/4] checking the Claude API serves {a.model}", flush=True)
+        print(f"[1/4] checking Claude answers as {a.model} ({a.llm})", flush=True)
         try:
             claude.check()
         except LLMError as e:
@@ -158,6 +161,10 @@ def run(a: argparse.Namespace) -> Path:
         llm = StubLLM(json.loads(a.stub_script.read_text()) if a.stub_script else {})
     elif online:
         llm = claude
+    elif a.llm == "handoff":
+        if not a.handoff_dir:
+            raise SetupError("--llm handoff needs --handoff-dir")
+        llm = HandoffLLM(a.handoff_dir)
     else:
         llm = OpenAICompatLLM(a.base_url, a.model, a.api_key, a.json_mode, max_tokens=a.max_tokens,
                               vision=not a.no_vision, extra_body=a.extra_body)
@@ -184,7 +191,7 @@ def run(a: argparse.Namespace) -> Path:
     structure_settings["agent"] = S.set_agent(a.refine_agent, a.refine_guidance)
     structure_settings["prism_pick"] = S.set_prism_pick(a.prism_pick)
     info = {"started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cases": ids,
-            "llm": a.llm, "model": a.model if a.llm in ("openai", "anthropic") else a.llm,
+            "llm": a.llm, "model": a.model if a.llm == "openai" or online else a.llm,
             "base_url": a.base_url if a.llm in ("openai", "anthropic") else None,
             "effort": a.effort if online else None, "refusal_fallback": (not a.no_fallback) if online else None,
             "json_mode": a.json_mode, "vision": not a.no_vision, "extra_body": a.extra_body,
@@ -215,6 +222,8 @@ def run(a: argparse.Namespace) -> Path:
                 wall_seconds=round(time.monotonic() - t0, 1), summary=summary)
     if online:      # tokens of the whole run; what the client had to turn off, if anything
         info.update(llm_usage=llm.usage, llm_notes=llm.notes, json_mode=llm.json_mode)
+    if a.llm == "handoff":
+        llm.close()
     shutil.copytree(a.queue, a.out / "queue", dirs_exist_ok=True)
     (a.out / "run_info.json").write_text(json.dumps(info, indent=2, ensure_ascii=False))
     print(json.dumps(summary, indent=2), flush=True)
@@ -233,11 +242,15 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--queue", type=Path, default=Path("data/queue12"))
     p.add_argument("--out", type=Path, default=Path("runs/qwen12"))
     p.add_argument("--fresh", action="store_true", help="move an existing --out aside instead of stopping")
-    p.add_argument("--llm", choices=["openai", "anthropic", "stub", "accept"], default="openai",
+    p.add_argument("--llm", choices=["openai", "anthropic", "claude-code", "handoff", "stub", "accept"],
+                   default="openai",
                    help="openai = a local OpenAI-compatible server; anthropic = Claude through the Claude API "
-                        "(online, no GPU); accept = no model: every surfaces or underfit region is answered with what it offers and "
+                        "(online, no GPU); claude-code = Claude through the `claude` command on the account signed "
+                        "in there; handoff = requests written to --handoff-dir, answered by an agent or a person "
+                        "(python -m exception_agent.handoff); accept = no model: every surfaces or underfit region is answered with what it offers and "
                         "the shape region is dismissed (a yardstick)")
     p.add_argument("--stub-script", type=Path, help="stub LLM only: JSON {building_id: [actions]}")
+    p.add_argument("--handoff-dir", type=Path, help="handoff only: folder for request_NNN.json / answer_NNN.json")
     p.add_argument("--base-url", help="default http://localhost:8000/v1 (openai) or the Claude API (anthropic)")
     p.add_argument("--model", help=f"model name as the server serves it; default {DEFAULT_MODEL} (openai) or "
                                    f"{ANTHROPIC_MODEL} (anthropic)")

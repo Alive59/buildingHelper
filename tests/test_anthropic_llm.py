@@ -9,7 +9,9 @@ pytest.importorskip("anthropic")
 
 from exception_agent import server_run  # noqa: E402
 from exception_agent.actions import ACTION_SCHEMA  # noqa: E402
-from exception_agent.llm import AnthropicLLM, LLMError, extract_json, wire_schema  # noqa: E402
+from exception_agent import handoff  # noqa: E402
+from exception_agent.llm import (AnthropicLLM, ClaudeCodeLLM, HandoffLLM, LLMError, extract_json,  # noqa: E402
+                                 wire_schema)
 from exception_agent.repair_actions import REPAIR_SCHEMA, parse_repair_action  # noqa: E402
 from tests.test_server_run import cases, make_case  # noqa: E402,F401
 
@@ -203,3 +205,68 @@ def test_one_command_run_on_the_claude_backend(tmp_path, cases, claude):  # noqa
     assert info["max_tokens"] == 16000 and info["llm_usage"]["requests"] == len(claude.requests) >= 1
     steps = [json.loads(line) for line in (out / "case_A/steps.jsonl").read_text().splitlines()]
     assert steps[0]["llm_call"]["model"] == "claude-opus-5-5" and steps[0]["llm_call"]["output_tokens"] == 25
+
+
+def test_handoff_round_trip(tmp_path, capsys, monkeypatch):
+    import io
+    folder = tmp_path / "handoff"
+    llm = HandoffLLM(folder, poll_s=0.05)
+    png = tmp_path / "roof.png"
+    png.write_bytes(PNG)
+
+    def model():                                    # whoever plays the model: next, then answer
+        while handoff.open_request(folder) is None:
+            pass
+        assert handoff.main(["next", str(folder)]) == 0
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({**DISMISS, "target": None})))
+        assert handoff.main(["answer", str(folder), "1"]) == 0
+
+    worker = threading.Thread(target=model)
+    worker.start()
+    raw = llm.complete(MESSAGES, REPAIR_SCHEMA, "b1", 20.0, [("Roof image:", str(png))])
+    worker.join()
+    assert parse_repair_action(raw)["action"] == "dismiss" and (folder / "system.md").read_text() == "rules"
+    shown = capsys.readouterr().out
+    assert "REQUEST 1 (building b1)" in shown and "region R3" in shown and f"- Roof image: {png}" in shown
+    with pytest.raises(LLMError, match="no answer to request 2"):
+        llm.complete(MESSAGES, REPAIR_SCHEMA, "b1", 0.2)
+    llm.close()
+    (folder / "answer_002.json").write_text("{}")
+    assert handoff.main(["next", str(folder)]) == 0 and "FINISHED" in capsys.readouterr().out
+
+
+def test_claude_code_backend_with_a_fake_cli(tmp_path, monkeypatch):
+    fake = tmp_path / "bin/claude"
+    fake.parent.mkdir()
+    fake.write_text("""#!/usr/bin/env python3
+import json, sys
+args = sys.argv[1:]
+request = json.loads(sys.stdin.readline())
+json.dump({"args": args, "request": request, "system": open(args[args.index("--system-prompt-file") + 1]).read()},
+          open(__file__ + ".seen", "w"))
+print(json.dumps({"type": "system", "subtype": "init"}))
+print(json.dumps({"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "level ridge"}]}}))
+out = {"type": "result", "is_error": False, "result": "", "stop_reason": "end_turn", "num_turns": 2,
+       "total_cost_usd": 0.02, "modelUsage": {"claude-opus-5-5": {}},
+       "usage": {"input_tokens": 90, "output_tokens": 30, "cache_read_input_tokens": 50, "cache_creation_input_tokens": 0}}
+if "--json-schema" in args:
+    out["structured_output"] = %s
+else:
+    out["result"] = "ok"
+print(json.dumps(out))
+""" % repr(DISMISS))
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}:" + __import__("os").environ["PATH"])
+    png = tmp_path / "roof.png"
+    png.write_bytes(PNG)
+    llm = ClaudeCodeLLM()
+    llm.check()
+    raw = llm.complete(MESSAGES, REPAIR_SCHEMA, "b1", 30.0, [("Roof image:", str(png))])
+    assert parse_repair_action(raw)["target"] is None
+    seen = json.loads((tmp_path / "bin/claude.seen").read_text())
+    assert seen["system"] == "rules" and seen["args"][:5] == ["-p", "--model", "claude-opus-5-5", "--effort", "high"]
+    assert seen["args"][seen["args"].index("--tools") + 1] == ""
+    kinds = [part["type"] for part in seen["request"]["message"]["content"]]
+    assert kinds == ["text", "image", "text"]
+    assert llm.usage["requests"] == 1 and llm.usage["output_tokens"] == 30 and llm.usage["cost_usd"] == 0.02
+    assert llm.last_call["thinking_summary"] == "level ridge" and llm.last_call["turns"] == 2

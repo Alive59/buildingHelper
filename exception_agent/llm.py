@@ -3,7 +3,11 @@ import base64
 import copy
 import io
 import json
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -343,3 +347,140 @@ class AnthropicLLM:
                         answer[key] = None
                 return json.dumps(answer, ensure_ascii=False)
         return text
+
+
+class HandoffLLM:
+    """No API: each request is written to a folder and the answer is awaited there.
+
+    Whoever plays the model (an agent session on the account, a person) reads `request_NNN.json` (its
+    `user` text and `images`) under the rules in `system.md` and writes `answer_NNN.json` through
+    `python -m exception_agent.handoff`. A way to try a model the machine has no API access to.
+    """
+
+    def __init__(self, folder: Path, poll_s: float = 1.0):
+        self.folder, self.poll_s, self.n = Path(folder), poll_s, 0
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self.usage = {"requests": 0}
+        self.last_call: dict | None = None
+
+    def complete(self, messages, schema, building_id, timeout_s, images=()):
+        system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+        (self.folder / "system.md").write_text(system)
+        self.n += 1
+        answer = self.folder / f"answer_{self.n:03d}.json"
+        request = {"n": self.n, "building_id": building_id, "system_file": str(self.folder / "system.md"),
+                   "user": messages[-1]["content"],
+                   "images": [[label, str(Path(path).resolve())] for label, path in images],
+                   "answer_file": str(answer)}
+        part = self.folder / f"request_{self.n:03d}.part"
+        part.write_text(json.dumps(request, indent=1, ensure_ascii=False))
+        part.replace(self.folder / f"request_{self.n:03d}.json")
+        t0 = time.monotonic()
+        while not answer.exists():
+            if time.monotonic() - t0 > timeout_s:
+                raise LLMError(f"no answer to request {self.n} in {self.folder} within {timeout_s:.0f} s")
+            time.sleep(self.poll_s)
+        self.usage["requests"] += 1
+        self.last_call = {"model": "handoff", "seconds": round(time.monotonic() - t0, 1)}
+        return extract_json(answer.read_text())
+
+    def close(self) -> None:
+        (self.folder / "finished").write_text("the run is over\n")
+
+
+class ClaudeCodeLLM:
+    """Claude through the `claude` command line in print mode, on the account signed in there (no API key).
+
+    One fresh process per step: the harness's system prompt replaces Claude Code's, no tools, the pictures go
+    in as image blocks, the answer schema as --json-schema. Stateless like the API client.
+    """
+
+    def __init__(self, model: str = ANTHROPIC_MODEL, json_mode: str = "schema", effort: str = "high",
+                 vision: bool = True, binary: str = "claude"):
+        if shutil.which(binary) is None:
+            raise ImportError(f"the claude-code backend needs the `{binary}` command (Claude Code) on PATH")
+        self.model, self.effort, self.vision, self.binary = model, effort, vision, binary
+        self.json_mode = "schema" if json_mode == "schema" else "none"
+        self.notes: list[str] = []
+        self.usage = {"requests": 0, "input_tokens": 0, "output_tokens": 0,
+                      "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "cost_usd": 0.0}
+        self.last_call: dict | None = None
+        self._cwd = tempfile.mkdtemp(prefix="exception_agent_cc_")    # empty: no project settings or CLAUDE.md
+
+    def _run(self, system: str, content: list, schema: dict | None, timeout_s: float) -> dict:
+        system_file = Path(self._cwd) / "system.md"
+        system_file.write_text(system)
+        cmd = [self.binary, "-p", "--model", self.model, "--effort", self.effort,
+               "--system-prompt-file", str(system_file), "--tools", "",
+               "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+               "--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config"]
+        if schema is not None:
+            cmd += ["--json-schema", json.dumps(schema)]
+        line = json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
+        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")}
+        try:
+            done = subprocess.run(cmd, input=line, capture_output=True, text=True, cwd=self._cwd, env=env,
+                                  timeout=max(timeout_s, 1.0))
+        except subprocess.TimeoutExpired as e:
+            raise LLMError(f"claude did not answer within {timeout_s:.0f} s") from e
+        events = []
+        for row in done.stdout.splitlines():
+            try:
+                events.append(json.loads(row))
+            except json.JSONDecodeError:
+                continue
+        result = next((e for e in reversed(events) if isinstance(e, dict) and "result" in e and "is_error" in e), None)
+        if result is None:
+            raise LLMError(f"claude gave no result (exit {done.returncode}): {(done.stderr or done.stdout)[-300:]}")
+        result["_thinking"] = "\n".join(
+            block.get("thinking", "") for e in events if e.get("type") == "assistant"
+            for block in (e.get("message", {}).get("content") or []) if block.get("type") == "thinking").strip()
+        return result
+
+    def check(self) -> None:
+        result = self._run("Answer with the single word: ok", [{"type": "text", "text": "ready?"}], None, 120.0)
+        if result.get("is_error"):
+            raise LLMError(f"claude cannot answer on this machine: {str(result.get('result'))[:300]}")
+
+    def complete(self, messages, schema, building_id, timeout_s, images=()):
+        system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+        content = []
+        try:
+            for label, path in (images if self.vision else ()):
+                content += [{"type": "text", "text": label}, AnthropicLLM._image(path)]
+        except OSError as e:
+            raise LLMError(f"cannot read image: {e}") from e
+        content.append({"type": "text", "text": messages[-1]["content"]})
+        t0 = time.monotonic()
+        wire, denulled = wire_schema(schema)
+        result = self._run(system, content, wire if self.json_mode == "schema" else None, timeout_s)
+        if result.get("is_error") and self.json_mode == "schema" and "schema" in str(result.get("result")).lower():
+            self.json_mode = "none"
+            self.notes.append(f"--json-schema turned off, claude refused it: {str(result.get('result'))[:200]}")
+            result = self._run(system, content, None, timeout_s - (time.monotonic() - t0))
+        usage = result.get("usage") or {}
+        self.usage["requests"] += 1
+        for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"):
+            self.usage[k] += int(usage.get(k) or 0)
+        self.usage["cost_usd"] = round(self.usage["cost_usd"] + float(result.get("total_cost_usd") or 0), 4)
+        self.last_call = {"model": next(iter(result.get("modelUsage") or {}), self.model),
+                          "stop_reason": result.get("stop_reason"), "effort": self.effort, "json_mode": self.json_mode,
+                          "seconds": round(time.monotonic() - t0, 1), "turns": result.get("num_turns"),
+                          **{k: int(usage.get(k) or 0) for k in self.usage if k.endswith("_tokens")},
+                          "cost_usd": result.get("total_cost_usd"), "thinking_summary": result["_thinking"] or None}
+        if result.get("is_error"):
+            raise LLMError(f"claude failed: {str(result.get('result'))[:300]}")
+        answer = result.get("structured_output")
+        if answer is None:
+            text = extract_json(str(result.get("result") or ""))
+            if not text.strip():
+                raise LLMError(f"empty answer from claude, stop reason {result.get('stop_reason')}")
+            try:
+                answer = json.loads(text)
+            except json.JSONDecodeError:
+                return text
+        if isinstance(answer, dict) and self.json_mode == "schema":
+            for key in denulled:
+                if answer.get(key) == "":
+                    answer[key] = None
+        return json.dumps(answer, ensure_ascii=False)
