@@ -152,12 +152,13 @@ def run(a: argparse.Namespace) -> Path:
     budget = (RepairBudget(steps, minutes, max_rebuilds=default.max_rebuilds if a.rebuilds is None else a.rebuilds,
                            roof_type=a.roof_type, surfaces=a.surfaces, refine=a.refine,
                            refine_order=a.refine_order, refine_agent=a.refine_agent,
-                           refine_guidance=a.refine_guidance)
+                           refine_guidance=a.refine_guidance, prism_pick=a.prism_pick)
               if repair else Budget(steps, minutes))
     surfaces_settings = V.configure_from(a)
     from . import structure as S
     structure_settings = S.configure(split_gain=a.split_gain, shape_slack=a.shape_slack)
     structure_settings["agent"] = S.set_agent(a.refine_agent, a.refine_guidance)
+    structure_settings["prism_pick"] = S.set_prism_pick(a.prism_pick)
     info = {"started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cases": ids,
             "llm": a.llm, "model": a.model if a.llm == "openai" else a.llm,
             "base_url": a.base_url if a.llm == "openai" else None,
@@ -242,6 +243,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--refine-guidance", choices=["none", "loose"], default=RepairBudget.refine_guidance,
                    help="evidence mode: loose = the old thresholds go in the prompt as rough guidance; none = "
                         "measurements only")
+    p.add_argument("--prism-pick", choices=["list", "best"], default=RepairBudget.prism_pick,
+                   help="prism roof kind: list = the closest kinds after the tier rules, the LLM picks; best = every "
+                        "kind the outline corners and face count allow, fitted, the lowest BIC offered alone")
     p.add_argument("--refine-order", choices=["parts", "regimes"], default=RepairBudget.refine_order,
                    help="structure stages prism by prism (lines inside it, then its roof kind) or regime by regime")
     p.add_argument("--refine", choices=["structure", "surfaces", "off"], default=RepairBudget.refine,

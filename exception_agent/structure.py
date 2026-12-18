@@ -104,6 +104,19 @@ EVIDENCE = {"NOISE_M2": 4.0, "NOISE_W": 0.75, "SPIKE_W": 1.5, "SPIKE_M2": 3.0, "
             "KEEP_GAIN": 0.0, "SHOW_KINDS": 4}
 EVIDENCE_KINDS = {"COMPLEX_RATIO": 1.0, "COMPLEX_GAIN_M": 0.0}
 _THRESHOLDS: dict = {}
+# How a prism's roof kind is chosen (LIAO 2026-12-18, "pick only the optimal one without hard threshold"):
+# "list" = the closest kinds after the tier rules, the LLM picks; "best" = the candidates (by the outline's
+# corners and the prism's face count) all fitted, the one with the lowest BIC offered when it beats the mesh.
+PRISM_PICK = "list"
+
+
+def set_prism_pick(mode: str = "list") -> str:
+    global PRISM_PICK
+    if mode not in ("list", "best"):
+        raise ValueError(f"prism pick {mode!r}")
+    PRISM_PICK = mode
+    _LAST.clear()
+    return mode
 
 
 def set_agent(mode: str = "off", guidance: str = "none") -> dict:
@@ -1551,7 +1564,10 @@ def kinds_for(g: "Grid", sids: list[str]) -> list:
             span = (max(1, min(nm, nd) - 1), max(nm, nd) + 1)
             level = all(V.pitch_of(g.plane(s)) < 3.0 for s in sids)
             out = []
-            for k, shape, info, sc in K.rank(x, y, z, parts[0], f.theta, axis, faces=span):
+            best = PRISM_PICK == "best"
+            fits = (K.pick if best else K.rank)(x, y, z, parts[0], f.theta, axis, faces=span)
+            mesh_bic = K.bic(mesh_m, 3 * nm, len(z)) if best and mesh_m is not None else None
+            for k, shape, info, sc in fits:
                 if level and k.name != "flat":
                     # a level roof stays level: only a simple kind (shed, gable, hip, pyramid) that rises 1 m
                     # or more over it may replace it, never a complex one (on case03 a lean-to and a sawtooth
@@ -1562,7 +1578,19 @@ def kinds_for(g: "Grid", sids: list[str]) -> list:
                     rise = float(np.subtract(*np.percentile(zz, [95, 5])))
                     if rise < LEVEL_RISE_M:
                         continue
-                out.append((k, {**info, "mesh_m": mesh_m, "prism_faces": nm, "dsm_planes": nd, "faces_allowed": span}, sc))
+                out.append((k, {**info, "mesh_m": mesh_m, "prism_faces": nm, "dsm_planes": nd, "faces_allowed": span,
+                                **({"mesh_bic": mesh_bic, "mesh_params": 3 * nm} if best else {})}, sc))
+            if best:
+                # the one kind with the lowest BIC, and only when it beats the mesh as it is (each face
+                # a free plane): otherwise the prism is already its best match and is not offered
+                _LAST.setdefault("bic_tables", {})[key] = [
+                    (k.name, round(i["distance_m"], 4), i["params"], round(i["bic"], 2)) for k, i, _ in out]
+                same = None
+                if out:
+                    shp = next(sh for k, sh, i, _ in fits if k is out[0][0])
+                    same = float(np.nanmean(np.abs(shp.eval(x, y) - g.H[t])))
+                out = [(k, {**i, "mesh_gap_m": same}, sc) for k, i, sc in out[:1]
+                       if (mesh_bic is None or i["bic"] < mesh_bic) and not (same is not None and same < K.DSM_SIGMA_M)]
     cache[key] = out
     return out
 
@@ -1616,6 +1644,8 @@ def fit_prism(rm: RoofMap, frame: V.Frame, sids: list[str], kind: str) -> PrismF
         raise ValueError(f"no {rk.name} ({rk.jp}) fits the DSM over these surfaces")
     shape, fitted = got
     main = [(sh, p) for sh, p in shares if sh >= 0.25 and V.pitch_of(p) >= LEVEL_PRISM_DEG]
+    if PRISM_PICK == "best":
+        shares, main = [], []           # the kind was chosen by BIC over the DSM: no plane-count refusals
     if kind == "shed" and len(main) >= 2:
         az = [V.azimuth_of(p) for _, p in main[:2]]
         if None not in az and abs((az[0] - az[1] + 180) % 360 - 180) >= 90:
@@ -1625,7 +1655,7 @@ def fit_prism(rm: RoofMap, frame: V.Frame, sids: list[str], kind: str) -> PrismF
     if kind == "box" and shares and shares[0][0] >= ONE_PLANE_SHARE and V.pitch_of(shares[0][1]) >= 2 * LEVEL_PRISM_DEG:
         raise ValueError(f"the DSM under these faces is one sloped plane ({evidence}): not a box")
     fitted = {**fitted, "dsm": evidence, "code": rk.code}
-    if kind != "box" and fitted.get("pitch", 90.0) < LEVEL_PRISM_DEG:
+    if PRISM_PICK != "best" and kind != "box" and fitted.get("pitch", 90.0) < LEVEL_PRISM_DEG:
         raise ValueError(f"the DSM over these faces is level (a {kind} would have a pitch of {fitted['pitch']:.1f} deg): "
                          "that is a box, not a " + kind)
     pieces = _same_planes_joined(shape.pieces(area))

@@ -890,11 +890,56 @@ def corners_of(area, tol: float = 0.5) -> int:
     return max(len(area.simplify(tol).exterior.coords) - 1, 3)
 
 
-def rank(x, y, z, area, theta, axis=None, kinds=None, refine_top: int = 8, faces: tuple | None = None):
-    """Every kind fitted, closest to the DSM first, without the kinds that only copy a simpler one:
-    a pitched kind fitted flatter than LEVEL_DEG, and a kind of a higher tier that is not clearly
-    closer than the best kind of a lower tier. The `refine_top` closest first fits are refined
-    (all their numbers moved together) before the rule is applied. [(kind, shape, info, distance)]."""
+def n_params(shape) -> int:
+    """The free numbers of a fitted shape, as refine() moves them: each plane's slopes along its own
+    directions and its height (a plane made in plan form: its height), and each cut line's place."""
+    planes, cuts = [], []
+    _parts(shape, planes, cuts)
+    n = 0
+    for q in planes:
+        if q.uv is not None:
+            A, B = q.uv[0], q.uv[1]
+            n += (abs(A) > 1e-9) + (abs(B) > 1e-9) + 1
+        else:
+            n += 1
+    return n + len(cuts)
+
+
+CELLS_PER_SAMPLE = 25   # DSM cells (0.25 m) per independent sample: the 1.25 m median window (5 x 5 cells)
+DSM_SIGMA_M = 0.05      # the DSM's own height noise: fits closer than this to it are not told apart
+# free numbers of the closed-form kinds (not refined): their constraints tie planes together
+CLOSED_DOF = {"flat": 1, "shed": 2, "gable": 3, "hip": 3, "pyramid": 2, "hex_pyramid": 2, "oct_pyramid": 2}
+
+
+def dof(kind, shape, info) -> int:
+    """Free numbers of a fitted kind: the closed-form count for a kind fitted in closed form, else
+    every number refine() moves."""
+    if kind.name in CLOSED_DOF and "first_fit_m" not in info:
+        return CLOSED_DOF[kind.name]
+    return n_params(shape)
+
+
+def bic(distance_m: float, k: int, n_cells: int) -> float:
+    """Bayesian information criterion of a roof over n_cells DSM cells, with Laplace residuals of mean
+    |DSM - roof| distance_m (taken with the DSM's own noise, DSM_SIGMA_M) and k free numbers: lower is
+    better. A kind with more numbers must fit clearly closer to win."""
+    n = max(n_cells / CELLS_PER_SAMPLE, k + 1.0)
+    return 2.0 * n * math.log(math.hypot(distance_m, DSM_SIGMA_M)) + k * math.log(n)
+
+
+def pick(x, y, z, area, theta, axis=None, kinds=None, refine_top: int = 8, faces: tuple | None = None):
+    """Every candidate kind fitted and ranked by BIC alone (no tier or look-alike thresholds): the
+    candidates are the kinds whose plan form the outline allows (n-gon pyramids need that many corners)
+    and whose face count lies in `faces`; only a kind with a face steeper than MAX_ROOF_DEG (a wall) is
+    left out. [(kind, shape, info, distance)], best first; info holds "params" and "bic"."""
+    out = []
+    for k, shape, info, d in _fits(x, y, z, area, theta, axis, kinds, refine_top, faces, flat_rule=False):
+        p = dof(k, shape, info)
+        out.append((k, shape, {**info, "params": p, "bic": bic(d, p, len(z))}, d))
+    return sorted(out, key=lambda t: (t[2]["bic"], t[2]["params"]))
+
+
+def _fits(x, y, z, area, theta, axis, kinds, refine_top, faces, flat_rule: bool = True):
     first = []
     corners = corners_of(area)
     for k in (kinds or KINDS):
@@ -906,19 +951,25 @@ def rank(x, y, z, area, theta, axis=None, kinds=None, refine_top: int = 8, faces
     first.sort(key=lambda t: t[1])
     fits = []
     for i, (k, _) in enumerate(first):
-        # the simple kinds are closed-form fits with their constraints (one pitch, one ridge); the
-        # others are refined: all their numbers moved together, the kind's lines kept
         r = fit_kind(k, x, y, z, area, theta, axis, refined=(i < refine_top and k.tier > 1))
         shape, info = r
-        if k.name != "flat" and _pitches(info) and max(_pitches(info)) < LEVEL_DEG:
+        if flat_rule and k.name != "flat" and _pitches(info) and max(_pitches(info)) < LEVEL_DEG:
             continue
-        steep = steepest(shape, x, y)
-        if steep > MAX_ROOF_DEG:
+        if steepest(shape, x, y) > MAX_ROOF_DEG:
             continue                        # one of its faces is a wall
         n = faces_of(shape)
         if faces is not None and not (faces[0] <= n <= faces[1]):
             continue                        # the kind makes more or fewer faces than the prism has
         fits.append((k, shape, {**info, "faces": n}, info["distance_m"]))
+    return fits
+
+
+def rank(x, y, z, area, theta, axis=None, kinds=None, refine_top: int = 8, faces: tuple | None = None):
+    """Every kind fitted, closest to the DSM first, without the kinds that only copy a simpler one:
+    a pitched kind fitted flatter than LEVEL_DEG, and a kind of a higher tier that is not clearly
+    closer than the best kind of a lower tier. The `refine_top` closest first fits are refined
+    (all their numbers moved together) before the rule is applied. [(kind, shape, info, distance)]."""
+    fits = _fits(x, y, z, area, theta, axis, kinds, refine_top, faces)
     out = []
     for k, shape, info, d in sorted(fits, key=lambda t: (t[0].tier, t[3])):
         simpler = [o[3] for o in out if o[0].tier < k.tier]

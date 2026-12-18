@@ -670,3 +670,21 @@ def test_clean_noise_piece_numbers_are_checked_against_the_pieces_listed():
     check_in_region(act(None), region)
     with pytest.raises(RejectedOutput, match="pieces 1 to 3"):
         check_in_region(act([4]), region)
+
+
+def test_best_pick_offers_the_one_kind_with_the_lowest_bic_and_nothing_when_the_mesh_is_best():
+    from exception_agent import roofkinds as K
+    assert K.n_params(K.fit_kind(K.kind_of("flat"), np.array([0.0, 1, 2]), np.array([0.0, 1, 0]),
+                                 np.array([5.0, 5, 5]), shapely.box(0, 0, 2, 1), 0.0, refined=False)[0]) == 1
+    try:
+        S.set_prism_pick("best")
+        # the pipeline's lopsided gable over a gable DSM: gable alone is offered
+        out = S.kinds_for(S.Grid(frame(gable), lopsided()), ["R1", "R2"])
+        assert [k.name for k, _, _ in out] == ["gable"] and out[0][1]["bic"] < out[0][1]["mesh_bic"]
+        table = next(iter(S._LAST["bic_tables"].values()))
+        assert table[0][0] == "gable" and len(table) > 1
+        # a hip mesh that already is the DSM's hip: no kind beats it, the prism is not offered
+        g = S.Grid(frame(hip_and_box), hip_mesh())
+        assert S.kinds_for(g, ["R1", "R2", "R3", "R4"]) == []
+    finally:
+        S.set_prism_pick("list")

@@ -836,21 +836,30 @@ def localize_shape(model: SurfaceModel, building: dict, th: GateThresholds, fit:
         ranked_all = S.kinds_for(g, grp)
         ranked = ranked_all[:S.SHOW_KINDS]
         now = ranked_all[0][1].get("mesh_m") if ranked_all else None
-        kinds = "; ".join(f"{kd.name} ({kd.jp}, code {kd.code}) {info['distance_m']:.2f} m" for kd, info, _ in ranked)
+        kinds = "; ".join(f"{kd.name} ({kd.jp}, code {kd.code}) {info['distance_m']:.2f} m"
+                          + (f", {info['params']} free numbers (the mesh's {len(grp)} faces: {info['mesh_params']})"
+                             if "params" in info and "mesh_params" in info else "") for kd, info, _ in ranked)
         glines.append(f"- P{k + 1}: {', '.join(grp)} ({area:.0f} m2)" + (f"; apart from the rest by a {', a '.join(apart[:4])}"
                                                                           if apart else "")
                       + (f". {ranked_all[0][1]['prism_faces']} face(s) in the mesh, {ranked_all[0][1]['dsm_planes']} plane(s) "
                          f"in its DSM, so kinds of {ranked_all[0][1]['faces_allowed'][0]} to "
-                         f"{ranked_all[0][1]['faces_allowed'][1]} faces. Mesh now {now:.2f} m from the DSM; roof kinds "
-                         f"fitted to its DSM, closest first: {kinds}" if ranked and now is not None else ""))
+                         f"{ranked_all[0][1]['faces_allowed'][1]} faces. Mesh now {now:.2f} m from the DSM; " +
+                         ("best match among every kind its outline and faces allow (lowest BIC: the closest fit to its "
+                          f"DSM for the free numbers it uses, the mesh as it is included): {kinds}" if S.PRISM_PICK == "best"
+                          else f"roof kinds fitted to its DSM, closest first: {kinds}") if ranked and now is not None else ""))
     gtext = (["Prisms the DSM shows (faces whose DSM planes meet at a ridge or hip, or lie in one plane, are one prism; "
               "a step, a valley or a bend between faces separates prisms):", *glines,
-              "fit_prism takes the faces of one of these prisms, all of them, and one of the roof kinds listed for it "
-              "(params.by = its name); any other kind is refused. The distances are mean |DSM - roof| over the prism; "
-              "a more complex kind is listed above a simpler one only when it is clearly closer; a prism lists only kinds "
-              "with about as many faces as it has. For the largest prisms of several faces a picture shows the mesh now "
-              "and each listed kind built, from the south-west. Use those pictures and the roof image to choose among "
-              "them, and dismiss when the mesh already is the right kind."] if glines else [])
+              ("fit_prism takes the faces of one of these prisms, all of them, and the one roof kind listed for it "
+               "(params.by = its name): the harness fitted every kind the prism's outline corners and face count allow "
+               "and lists only the best match. The distances are mean |DSM - roof| over the prism. A picture shows the "
+               "mesh now and that kind built, from the south-west. Fit it when the roof image shows that kind; dismiss "
+               "when the image shows otherwise or the mesh already is that kind." if S.PRISM_PICK == "best" else
+               "fit_prism takes the faces of one of these prisms, all of them, and one of the roof kinds listed for it "
+               "(params.by = its name); any other kind is refused. The distances are mean |DSM - roof| over the prism; "
+               "a more complex kind is listed above a simpler one only when it is clearly closer; a prism lists only kinds "
+               "with about as many faces as it has. For the largest prisms of several faces a picture shows the mesh now "
+               "and each listed kind built, from the south-west. Use those pictures and the roof image to choose among "
+               "them, and dismiss when the mesh already is the right kind.")] if glines else [])
     lines = [f"The building's outline runs at {a:.0f} deg and {a + 90:.0f} deg (clockwise from north); prisms are "
              "fitted along these two directions.",
              "Roof surfaces of the mesh (heights above the ground):", *rows,

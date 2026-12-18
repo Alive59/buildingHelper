@@ -224,6 +224,12 @@ for a queue). Per building:
    only by the hard checks: the solid breaks, roof is lost, a pass mark is lost, or the DSM distance over
    the area rises more than 0.05 m. Hips still run into corners within 1 m. `--refine-guidance loose` adds
    the old thresholds to the prompt as rough guidance; `none` (default) gives measurements only.
+   `--prism-pick best` (LIAO 2026-12-18, "pick only the optimal one without hard threshold"): every roof
+   kind the prism's outline corners and face count allow is fitted, and the one with the lowest BIC
+   (mean |DSM - roof| with the DSM's own 0.05 m noise, against its free numbers; one sample per 1.25 m
+   median window) is offered alone, when it beats the mesh as it is (3 numbers a face) and differs from
+   it. Only faces over 60 deg and the level-prism rule still leave kinds out; no tier or look-alike
+   rules, no DSM-plane refusals in fit_prism. `list` (default) is the earlier listing.
    (4) What other sub-scores still fail (geometry, position).
    (5) Shape consistency: one region for the whole roof, with the roof image and a nadir view of the
    mesh in the same window (each face in its own colour with its id). The LLM names the faces that

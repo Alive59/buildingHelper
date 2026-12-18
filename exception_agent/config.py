@@ -54,6 +54,9 @@ class RepairBudget:
     refine_agent: str = "off"
     # In evidence mode, "loose" also gives the LLM the old thresholds as rough guidance; "none" = measurements only.
     refine_guidance: str = "none"
+    # How a prism's roof kind is chosen (LIAO, 2026-12-18): "list" = the closest kinds after the tier rules, the
+    # LLM picks one; "best" = every kind the outline and face count allow, fitted, the lowest BIC offered alone.
+    prism_pick: str = "list"
 
 
 @dataclass(frozen=True)

@@ -148,6 +148,8 @@ class RepairHarness(Harness):
         if budget.refine == "structure" and (S.AGENT, S.GUIDANCE) != (budget.refine_agent, budget.refine_guidance
                                                                       if budget.refine_agent == "evidence" else "none"):
             S.set_agent(budget.refine_agent, budget.refine_guidance)
+        if budget.refine == "structure" and S.PRISM_PICK != budget.prism_pick:
+            S.set_prism_pick(budget.prism_pick)
         self.score_name = getattr(gate, "score_name", "brice")
         self.scorer = scorer or IntrinsicScorer(gate.thresholds, fit)
         self.localizer_errors: list[str] = []
