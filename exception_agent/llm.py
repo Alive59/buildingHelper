@@ -467,6 +467,7 @@ class ClaudeCodeLLM:
                           "stop_reason": result.get("stop_reason"), "effort": self.effort, "json_mode": self.json_mode,
                           "seconds": round(time.monotonic() - t0, 1), "turns": result.get("num_turns"),
                           **{k: int(usage.get(k) or 0) for k in self.usage if k.endswith("_tokens")},
+                          "thinking_tokens": int((usage.get("output_tokens_details") or {}).get("thinking_tokens") or 0),
                           "cost_usd": result.get("total_cost_usd"), "thinking_summary": result["_thinking"] or None}
         if result.get("is_error"):
             raise LLMError(f"claude failed: {str(result.get('result'))[:300]}")
