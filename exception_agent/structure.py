@@ -110,9 +110,14 @@ _THRESHOLDS: dict = {}
 PRISM_PICK = "list"
 
 
+def listed_kinds(ranked: list) -> list:
+    """The kinds the LLM is shown and may pick: all candidates in the "rule" mode, else the first SHOW_KINDS."""
+    return list(ranked) if PRISM_PICK == "rule" else list(ranked)[:SHOW_KINDS]
+
+
 def set_prism_pick(mode: str = "list") -> str:
     global PRISM_PICK
-    if mode not in ("list", "best"):
+    if mode not in ("list", "best", "rule"):
         raise ValueError(f"prism pick {mode!r}")
     PRISM_PICK = mode
     _LAST.clear()
@@ -1564,7 +1569,7 @@ def kinds_for(g: "Grid", sids: list[str]) -> list:
             span = (max(1, min(nm, nd) - 1), max(nm, nd) + 1)
             level = all(V.pitch_of(g.plane(s)) < 3.0 for s in sids)
             out = []
-            best = PRISM_PICK == "best"
+            best = PRISM_PICK in ("best", "rule")
             fits = (K.pick if best else K.rank)(x, y, z, parts[0], f.theta, axis, faces=span)
             mesh_bic = K.bic(mesh_m, 3 * nm, len(z)) if best and mesh_m is not None else None
             for k, shape, info, sc in fits:
@@ -1589,8 +1594,10 @@ def kinds_for(g: "Grid", sids: list[str]) -> list:
                 if out:
                     shp = next(sh for k, sh, i, _ in fits if k is out[0][0])
                     same = float(np.nanmean(np.abs(shp.eval(x, y) - g.H[t])))
-                out = [(k, {**i, "mesh_gap_m": same}, sc) for k, i, sc in out[:1]
-                       if (mesh_bic is None or i["bic"] < mesh_bic) and not (same is not None and same < K.DSM_SIGMA_M)]
+                if PRISM_PICK == "best":
+                    out = [(k, {**i, "mesh_gap_m": same}, sc) for k, i, sc in out[:1]
+                           if (mesh_bic is None or i["bic"] < mesh_bic) and not (same is not None and same < K.DSM_SIGMA_M)]
+                # "rule": every candidate stays listed, best first; the LLM picks with the rule as guidance
     cache[key] = out
     return out
 

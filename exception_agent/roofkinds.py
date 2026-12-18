@@ -923,7 +923,7 @@ def bic(distance_m: float, k: int, n_cells: int) -> float:
     """Bayesian information criterion of a roof over n_cells DSM cells, with Laplace residuals of mean
     |DSM - roof| distance_m (taken with the DSM's own noise, DSM_SIGMA_M) and k free numbers: lower is
     better. A kind with more numbers must fit clearly closer to win."""
-    n = max(n_cells / CELLS_PER_SAMPLE, k + 1.0)
+    n = max(n_cells / CELLS_PER_SAMPLE, 2.0)     # not raised with k: a kind with more numbers than samples pays for them
     return 2.0 * n * math.log(math.hypot(distance_m, DSM_SIGMA_M)) + k * math.log(n)
 
 
