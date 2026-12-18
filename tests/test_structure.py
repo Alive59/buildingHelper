@@ -688,3 +688,17 @@ def test_best_pick_offers_the_one_kind_with_the_lowest_bic_and_nothing_when_the_
         assert S.kinds_for(g, ["R1", "R2", "R3", "R4"]) == []
     finally:
         S.set_prism_pick("list")
+
+
+def test_rule_pick_lists_every_candidate_with_its_bic_and_states_the_rule():
+    try:
+        S.set_prism_pick("rule")
+        g = S.Grid(frame(gable), lopsided())
+        out = S.kinds_for(g, ["R1", "R2"])
+        assert len(S.listed_kinds(out)) == len(out) > 3 and out[0][0].name == "gable"
+        assert [i["bic"] for _, i, _ in out] == sorted(i["bic"] for _, i, _ in out)
+        # the mesh that already is the DSM's hip is still listed, the mesh row among them
+        S._LAST.clear()
+        assert S.kinds_for(S.Grid(frame(hip_and_box), hip_mesh()), ["R1", "R2", "R3", "R4"])
+    finally:
+        S.set_prism_pick("list")

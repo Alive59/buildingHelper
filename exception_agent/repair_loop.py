@@ -601,7 +601,7 @@ class RepairHarness(Harness):
                 if st is None:
                     raise FixError("fit_prism needs the building's DSM grid")
                 frame, rm0, g0 = st
-                listed = [k.name for k, _, _ in S.kinds_for(g0, list(p["surfaces"]))[:S.SHOW_KINDS]]
+                listed = [k.name for k, _, _ in S.listed_kinds(S.kinds_for(g0, list(p["surfaces"])))]
                 by = "flat" if p["by"] == "box" else p["by"]
                 if listed and by not in listed:
                     raise FixError(f"{p['by']} is not among the roof kinds the DSM gives these faces "

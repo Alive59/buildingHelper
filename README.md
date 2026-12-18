@@ -266,6 +266,11 @@ for a queue). Per building:
    median window) is offered alone, when it beats the mesh as it is (3 numbers a face) and differs from
    it. Only faces over 60 deg and the level-prism rule still leave kinds out; no tier or look-alike
    rules, no DSM-plane refusals in fit_prism. `list` (default) is the earlier listing.
+   `--prism-pick rule` (LIAO 2026-12-18, "provide with the full list and tell the rule"): every candidate
+   is listed with its distance, free numbers and BIC, and the mesh as it is as a row; the prompt states
+   the rule (lowest BIC, the simpler kind within about 2, dismiss when the mesh is lowest) and the LLM
+   picks any listed kind, following the roof image where it clearly shows another. No 0.05 m cut-off.
+   The BIC sample count is no longer raised to the kind's free numbers.
    (4) What other sub-scores still fail (geometry, position).
    (5) Shape consistency: one region for the whole roof, with the roof image and a nadir view of the
    mesh in the same window (each face in its own colour with its id). The LLM names the faces that

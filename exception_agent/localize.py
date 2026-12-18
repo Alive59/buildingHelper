@@ -834,11 +834,19 @@ def localize_shape(model: SurfaceModel, building: dict, th: GateThresholds, fit:
         apart = sorted({f"{how[(a_, b_)][0]} to {b_}" for a_ in grp for b_ in g.names
                         if b_ not in grp and (a_, b_) in how and how[(a_, b_)][0] in ("step", "valley", "bend")})
         ranked_all = S.kinds_for(g, grp)
-        ranked = ranked_all[:S.SHOW_KINDS]
+        ranked = S.listed_kinds(ranked_all)
         now = ranked_all[0][1].get("mesh_m") if ranked_all else None
-        kinds = "; ".join(f"{kd.name} ({kd.jp}, code {kd.code}) {info['distance_m']:.2f} m"
-                          + (f", {info['params']} free numbers (the mesh's {len(grp)} faces: {info['mesh_params']})"
-                             if "params" in info and "mesh_params" in info else "") for kd, info, _ in ranked)
+        if S.PRISM_PICK == "rule" and ranked:
+            i0 = ranked[0][1]
+            kinds = "; ".join(f"{kd.name} ({kd.jp}, code {kd.code}) {info['distance_m']:.3f} m, {info['params']} numbers, "
+                              f"BIC {info['bic']:.1f}" for kd, info, _ in ranked)
+            if i0.get("mesh_bic") is not None:
+                kinds += (f"; the mesh as it is (keep: dismiss) {i0['mesh_m']:.3f} m, {i0['mesh_params']} numbers, "
+                          f"BIC {i0['mesh_bic']:.1f}")
+        else:
+            kinds = "; ".join(f"{kd.name} ({kd.jp}, code {kd.code}) {info['distance_m']:.2f} m"
+                              + (f", {info['params']} free numbers (the mesh's {len(grp)} faces: {info['mesh_params']})"
+                                 if "params" in info and "mesh_params" in info else "") for kd, info, _ in ranked)
         glines.append(f"- P{k + 1}: {', '.join(grp)} ({area:.0f} m2)" + (f"; apart from the rest by a {', a '.join(apart[:4])}"
                                                                           if apart else "")
                       + (f". {ranked_all[0][1]['prism_faces']} face(s) in the mesh, {ranked_all[0][1]['dsm_planes']} plane(s) "
@@ -846,6 +854,8 @@ def localize_shape(model: SurfaceModel, building: dict, th: GateThresholds, fit:
                          f"{ranked_all[0][1]['faces_allowed'][1]} faces. Mesh now {now:.2f} m from the DSM; " +
                          ("best match among every kind its outline and faces allow (lowest BIC: the closest fit to its "
                           f"DSM for the free numbers it uses, the mesh as it is included): {kinds}" if S.PRISM_PICK == "best"
+                          else f"every roof kind its outline and faces allow, fitted to its DSM, lowest BIC first: {kinds}"
+                          if S.PRISM_PICK == "rule"
                           else f"roof kinds fitted to its DSM, closest first: {kinds}") if ranked and now is not None else ""))
     gtext = (["Prisms the DSM shows (faces whose DSM planes meet at a ridge or hip, or lie in one plane, are one prism; "
               "a step, a valley or a bend between faces separates prisms):", *glines,
@@ -854,6 +864,15 @@ def localize_shape(model: SurfaceModel, building: dict, th: GateThresholds, fit:
                "and lists only the best match. The distances are mean |DSM - roof| over the prism. A picture shows the "
                "mesh now and that kind built, from the south-west. Fit it when the roof image shows that kind; dismiss "
                "when the image shows otherwise or the mesh already is that kind." if S.PRISM_PICK == "best" else
+               "fit_prism takes the faces of one of these prisms, all of them, and one of the roof kinds listed for it "
+               "(params.by = its name). The list is every kind the prism's outline corners and face count allow, each "
+               "fitted to its DSM: its mean |DSM - roof| over the prism, the free numbers it uses, and its BIC (the fit "
+               "to the DSM penalised by those numbers, the DSM's own 0.05 m noise taken in; lower is better). The rule: "
+               "the lowest BIC is usually the best match; when two are within about 2 of each other, prefer the "
+               "simpler kind (fewer numbers); when the mesh as it is has the lowest BIC, or the roof image shows it "
+               "already is the right kind, dismiss. Follow the roof image where it clearly shows another kind of the "
+               "list, and say so in the reason. Pictures show the mesh now and the three lowest-BIC kinds built, "
+               "from the south-west." if S.PRISM_PICK == "rule" else
                "fit_prism takes the faces of one of these prisms, all of them, and one of the roof kinds listed for it "
                "(params.by = its name); any other kind is refused. The distances are mean |DSM - roof| over the prism; "
                "a more complex kind is listed above a simpler one only when it is clearly closer; a prism lists only kinds "
