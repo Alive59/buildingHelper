@@ -32,10 +32,43 @@ class StubLLM:
         i = self.cursor.get(building_id, 0)
         self.cursor[building_id] = i + 1
         if i >= len(steps):
-            return json.dumps({"action": "give_up", "reason": "stub script exhausted", "target": None,
+            return json.dumps({**{k: None for k in schema.get("required", ())},
+                               "action": "give_up", "reason": "stub script exhausted", "target": None,
                                "geometry": None, "diagnosis": "stub LLM has no further scripted step"})
         step = steps[i]
         return step if isinstance(step, str) else json.dumps(step)
+
+
+class AcceptLLM:
+    """No model: answers every surfaces region with the first option the region offers, builds every
+    split an underfit region offers, dismisses the shape region, and gives up on anything else. A yardstick for the surfaces regime (what the loop does when every part
+    and plane the DSM proposes is built), not a way to run the loop: it decides nothing."""
+
+    def complete(self, messages, schema, building_id, timeout_s, images=()):
+        import re
+        user = messages[-1]["content"]
+        empty = {k: None for k in schema["properties"]["params"]["anyOf"][0]["required"]}
+        if "\n- split_surface:" in user:          # an underfit region: the split or the rounded edge on offer
+            return json.dumps({"action": "split_surface", "reason": "accept-all yardstick", "target": None,
+                               "params": empty, "geometry": None, "diagnosis": None})
+        if "\n- clean_noise:" in user:            # noise: the tiny face or sliver goes to its neighbours
+            return json.dumps({"action": "clean_noise", "reason": "accept-all yardstick", "target": None,
+                               "params": empty, "geometry": None, "diagnosis": None})
+        if "\n- move_line:" in user:              # a ridge or step off the DSM's line: the move on offer
+            return json.dumps({"action": "move_line", "reason": "accept-all yardstick", "target": None,
+                               "params": empty, "geometry": None, "diagnosis": None})
+        if "\n- fit_prism:" in user:              # the shape region needs a judgement of the pictures: none here
+            return json.dumps({"action": "dismiss", "reason": "accept-all yardstick", "target": None, "params": None,
+                               "geometry": None, "diagnosis": "the accept-all yardstick does not judge shapes"})
+        offer = re.search(r'Offered, by "(level|plane)"', user)
+        action = "build_part" if "\n- build_part:" in user else "replane_surface" if "\n- replane_surface:" in user else None
+        if not offer or not action:
+            return json.dumps({"action": "give_up", "reason": "not a surfaces region", "target": None, "params": None,
+                               "geometry": None, "diagnosis": "the accept-all yardstick answers surfaces regions only"})
+        named = re.search(r"Parts you may name: (\S+?)(,|\n|$)", user)
+        return json.dumps({"action": action, "reason": "accept-all yardstick",
+                           "target": named.group(1) if action == "replane_surface" and named else None,
+                           "params": {**empty, "by": offer.group(1)}, "geometry": None, "diagnosis": None})
 
 
 class OpenAICompatLLM:

@@ -59,7 +59,8 @@ def test_server_run_with_bmqi_then_rescore(tmp_path):
     cases = tmp_path / "cases"
     make_case(cases / "case_A", "case_A")
     server_run.main(["--cases", str(cases), "--queue", str(tmp_path / "q"), "--out", str(tmp_path / "run"),
-                     "--llm", "stub", "--stub-script", str(_script(tmp_path, {"case_A": [REPAIR]}))])
+                     "--llm", "stub", "--stub-script", str(_script(tmp_path, {"case_A": [REPAIR]})),
+                     "--loop", "legacy"])
     run = tmp_path / "run"
     info = json.loads((run / "run_info.json").read_text())
     assert info["scorer"] == "bmqi" and info["score"] == {"name": "bmqi", "min": 0.8}

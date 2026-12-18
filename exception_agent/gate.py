@@ -10,7 +10,7 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass, field
 from typing import Callable, Protocol
 
-from .config import GateThresholds
+from .config import GateThresholds, NO_FACE_LIMIT
 from .diagnostics import stub_similarity
 from .mesh import Mesh
 
@@ -93,6 +93,16 @@ class StandInGate:
         ]
 
 
+def structure_defects(mesh: Mesh) -> dict:
+    """What the watertight and manifold checks count, without a reference mesh: open edges,
+    edges with more than two faces, faces with a repeated corner, edges that two faces run
+    the same way. All zero on a mesh those two checks take."""
+    tight, manifold = StandInGate._topology(mesh)
+    return {"open_edges": tight.value, "non_manifold_edges": manifold.data["non_manifold_edges"],
+            "degenerate_faces": manifold.data["degenerate_faces"],
+            "inconsistent_edges": manifold.data["inconsistent_edges"]}
+
+
 # --- Milestone 1: gate report -> short failure reasons for the LLM ---------------
 
 def _faces(c: Check) -> str:
@@ -164,14 +174,15 @@ def report_lines(report: GateReport) -> list[str]:
 
 def pass_conditions(th: GateThresholds, score_name: str = "brice") -> list[str]:
     return ["watertight (no open boundary edges)", "manifold (every edge shared by exactly 2 faces)",
-            f"at most {th.max_faces} triangle faces",
+            *([f"at most {th.max_faces} triangle faces"] if th.max_faces < NO_FACE_LIMIT else []),
             SCORE_TEXT[score_name].format(getattr(th, f"{score_name}_min"))]
 
 
 SCORERS = ("stub", "bmqi", "bmqi-noref")
 
 
-def make_gate(scorer: str = "stub", score_min: float | None = None) -> StandInGate:
+def make_gate(scorer: str = "stub", score_min: float | None = None, max_faces: int | None = None,
+              intrinsic_min: float | None = None) -> StandInGate:
     """stub: placeholder height score ("brice" check); bmqi: BMQI LoD2 against the hidden GT
     mesh; bmqi-noref: BMQI LoD2 without a reference. score_min overrides the threshold."""
     from dataclasses import replace
@@ -185,4 +196,10 @@ def make_gate(scorer: str = "stub", score_min: float | None = None) -> StandInGa
     th = GateThresholds()
     if score_min is not None:
         th = replace(th, **{f"{name}_min": score_min})
+    if max_faces is not None:
+        th = replace(th, max_faces=max_faces if max_faces > 0 else NO_FACE_LIMIT)     # 0: no limit
+    if intrinsic_min is not None:
+        if not 0.0 < intrinsic_min <= 1.0:
+            raise ValueError(f"the GT-free pass mark must be above 0 and at most 1, got {intrinsic_min}")
+        th = replace(th, intrinsic_min=intrinsic_min)
     return StandInGate(th, sim, name)

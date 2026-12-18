@@ -21,11 +21,12 @@ import time
 import urllib.request
 from pathlib import Path
 
-from .config import Budget
+from .config import Budget, RepairBudget, NO_FACE_LIMIT, GateThresholds
 from .gate import SCORERS, make_gate
 from .harness import Harness
 from .import_cases import import_case
-from .llm import OpenAICompatLLM, StubLLM
+from .llm import AcceptLLM, OpenAICompatLLM, StubLLM
+from . import valid as V
 
 DEFAULT_MODEL = "Qwen3.8-Flash-Next"
 
@@ -74,13 +75,17 @@ def prepare_out(out: Path, fresh: bool) -> Path | None:
 
 
 def import_queue(cases: list[Path], queue: Path, use_gt: bool = True, dsm: str = "pred",
-                 kit: str = "kashiwa") -> list[str]:
+                 kit: str = "kashiwa", footprint: str = "regularized",
+                 start_meshes: Path | None = None) -> list[str]:
     queue.mkdir(parents=True, exist_ok=True)
     ids = []
     for d in cases:
         if kit == "taito":
             from .import_taito import import_taito_case
-            e = import_taito_case(d, queue, use_gt=use_gt)
+            try:
+                e = import_taito_case(d, queue, use_gt=use_gt, footprint=footprint, start_meshes=start_meshes)
+            except (FileNotFoundError, ValueError) as err:
+                raise SetupError(str(err)) from err
         else:
             e = import_case(d, queue, use_gt=use_gt, dsm=dsm)
         ids.append(e["id"])
@@ -120,27 +125,67 @@ def run(a: argparse.Namespace) -> Path:
         print(f"      previous run moved to {moved}", flush=True)
 
     print(f"[2/4] importing {len(cases)} cases into {a.queue}", flush=True)
-    ids = import_queue(cases, a.queue, use_gt=not a.no_gt, dsm=a.dsm, kit=a.kit)
+    if a.kit != "taito" and (a.start_meshes or a.footprint != "regularized"):
+        raise SetupError("--start-meshes and --footprint work with --kit taito only")
+    ids = import_queue(cases, a.queue, use_gt=not a.no_gt, dsm=a.dsm, kit=a.kit, footprint=a.footprint,
+                       start_meshes=a.start_meshes)
 
-    if a.llm == "stub":
+    if a.llm == "accept":
+        llm = AcceptLLM()
+    elif a.llm == "stub":
         llm = StubLLM(json.loads(a.stub_script.read_text()) if a.stub_script else {})
     else:
         llm = OpenAICompatLLM(a.base_url, a.model, a.api_key, a.json_mode, max_tokens=a.max_tokens,
                               vision=not a.no_vision, extra_body=a.extra_body)
-    gate = make_gate(a.scorer, a.score_min)
-    budget = Budget(a.steps, a.minutes)
+    # The 256-face limit is the generative model's sequence length. The GT DSM branch (--dsm gt,
+    # the taito kit's measured DSM) and meshes of the plane-fitting pipeline (--start-meshes) run
+    # without it unless --max-faces sets one.
+    gt_dsm = a.kit == "taito" or a.dsm == "gt" or bool(a.start_meshes)
+    max_faces = a.max_faces if a.max_faces is not None else (0 if gt_dsm else None)
+    try:
+        gate = make_gate(a.scorer, a.score_min, max_faces, a.pass_mark)
+    except ValueError as e:
+        raise SetupError(str(e)) from e
+    repair = a.loop == "repair"
+    default = RepairBudget() if repair else Budget()
+    steps, minutes = a.steps or default.max_steps, a.minutes or default.max_minutes
+    budget = (RepairBudget(steps, minutes, max_rebuilds=default.max_rebuilds if a.rebuilds is None else a.rebuilds,
+                           roof_type=a.roof_type, surfaces=a.surfaces, refine=a.refine,
+                           refine_order=a.refine_order, refine_agent=a.refine_agent,
+                           refine_guidance=a.refine_guidance, prism_pick=a.prism_pick)
+              if repair else Budget(steps, minutes))
+    surfaces_settings = V.configure_from(a)
+    from . import structure as S
+    structure_settings = S.configure(split_gain=a.split_gain, shape_slack=a.shape_slack)
+    structure_settings["agent"] = S.set_agent(a.refine_agent, a.refine_guidance)
+    structure_settings["prism_pick"] = S.set_prism_pick(a.prism_pick)
     info = {"started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cases": ids,
-            "llm": a.llm, "model": a.model if a.llm == "openai" else "stub",
+            "llm": a.llm, "model": a.model if a.llm == "openai" else a.llm,
             "base_url": a.base_url if a.llm == "openai" else None,
             "json_mode": a.json_mode, "vision": not a.no_vision, "extra_body": a.extra_body,
-            "max_tokens": a.max_tokens, "budget": {"steps": budget.max_steps, "minutes": budget.max_minutes},
-            "gt_reference": not a.no_gt, "kit": a.kit, "dsm": "measured" if a.kit == "taito" else a.dsm, "scorer": a.scorer,
+            "max_tokens": a.max_tokens, "budget": {"steps": budget.max_steps, "minutes": budget.max_minutes,
+                                                    **({"rebuilds": budget.max_rebuilds, "roof_type": budget.roof_type,
+                                                        "surfaces": budget.surfaces,
+                                                        "surfaces_settings": surfaces_settings, "refine": budget.refine, "refine_order": budget.refine_order,
+                                                        "structure_settings": structure_settings} if repair else {})},
+            "loop": a.loop, "gt_reference": not a.no_gt, "kit": a.kit, "footprint": a.footprint,
+            "start_meshes": str(a.start_meshes) if a.start_meshes else None,
+            "max_faces": None if gate.thresholds.max_faces >= NO_FACE_LIMIT else gate.thresholds.max_faces, "dsm": "measured" if a.kit == "taito" else a.dsm, "scorer": a.scorer,
             "score": {"name": gate.score_name, "min": gate.score_min}, "git_commit": git_commit(),
             "python": platform.python_version(), "host": platform.node()}
 
     print(f"[3/4] running the harness into {a.out}", flush=True)
     t0 = time.monotonic()
-    summary = Harness(llm, gate, a.out, budget).run_queue(a.queue)
+    if repair:
+        from .fit import FitParams
+        from .repair_loop import RepairHarness
+        fit = FitParams(dsm_tolerance_m=a.dsm_tolerance, dsm_offset=a.dsm_offset)
+        info["fit"] = {"dsm_tolerance_m": fit.dsm_tolerance_m, "dsm_offset": fit.dsm_offset, "flat_share_pass": fit.flat_share_pass, "intrinsic_min": gate.thresholds.intrinsic_min}
+        harness = RepairHarness(llm, gate, a.out, budget, fit=fit)
+        info["intrinsic_mode"] = harness.scorer.mode
+    else:
+        harness = Harness(llm, gate, a.out, budget)
+    summary = harness.run_queue(a.queue)
     info.update(finished=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                 wall_seconds=round(time.monotonic() - t0, 1), summary=summary)
     shutil.copytree(a.queue, a.out / "queue", dirs_exist_ok=True)
@@ -161,7 +206,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--queue", type=Path, default=Path("data/queue12"))
     p.add_argument("--out", type=Path, default=Path("runs/qwen12"))
     p.add_argument("--fresh", action="store_true", help="move an existing --out aside instead of stopping")
-    p.add_argument("--llm", choices=["openai", "stub"], default="openai")
+    p.add_argument("--llm", choices=["openai", "stub", "accept"], default="openai",
+                   help="accept = no model: every surfaces or underfit region is answered with what it offers and "
+                        "the shape region is dismissed (a yardstick)")
     p.add_argument("--stub-script", type=Path, help="stub LLM only: JSON {building_id: [actions]}")
     p.add_argument("--base-url", default="http://localhost:8000/v1")
     p.add_argument("--model", default=DEFAULT_MODEL, help="model name as the server serves it")
@@ -171,8 +218,51 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--no-vision", action="store_true", help="do not send images to the LLM")
     p.add_argument("--extra-body", type=json.loads, default={},
                    help='JSON merged into each request, e.g. \'{"chat_template_kwargs": {"enable_thinking": false}}\'')
-    p.add_argument("--steps", type=int, default=Budget.max_steps)
-    p.add_argument("--minutes", type=float, default=Budget.max_minutes)
+    p.add_argument("--loop", choices=["repair", "legacy"], default="repair",
+                   help="repair: sub-score -> localize -> one region -> local fix -> re-score, final gate hidden "
+                        "(default); legacy: the earlier rebuild_full / fix_part loop gated every step")
+    p.add_argument("--steps", type=int, help=f"default {RepairBudget.max_steps} (repair) or {Budget.max_steps} (legacy)")
+    p.add_argument("--minutes", type=float,
+                   help=f"default {RepairBudget.max_minutes:g} (repair) or {Budget.max_minutes:g} (legacy)")
+    p.add_argument("--rebuilds", type=int,
+                   help=f"repair loop: rebuild_full tries per building once no region is left "
+                        f"(default {RepairBudget.max_rebuilds}; 0 stops with the current mesh instead)")
+    p.add_argument("--roof-type", choices=["evidence", "keep", "free"], default=RepairBudget.roof_type,
+                   help="repair loop, an edit that turns level roof pitched or pitched roof level: evidence keeps it "
+                        "only if the height error over that part at least halves (default); keep always undoes it; "
+                        "free lets the scores decide")
+    p.add_argument("--surfaces", choices=["auto", "follow-dsm", "keep-type", "off"], default=RepairBudget.surfaces,
+                   help="repair loop, surfaces regime (valid surfaces in the DSM; needs the DSM grid of the Taito "
+                        "importer): follow-dsm = build every valid part and plane as the DSM has it; keep-type = a "
+                        "part on a level roof stays level when a level plane is valid too, a re-plane keeps the "
+                        "roof type; auto = follow-dsm for a measured or ground-truth DSM, keep-type for a predicted "
+                        "one; off = never raised")
+    p.add_argument("--refine-agent", choices=["off", "evidence"], default=RepairBudget.refine_agent,
+                   help="structure stages: off = the thresholds decide what is offered; evidence = wide candidate "
+                        "nets with their measurements, the LLM picks, one DSM fit cap and the hard checks undo")
+    p.add_argument("--refine-guidance", choices=["none", "loose"], default=RepairBudget.refine_guidance,
+                   help="evidence mode: loose = the old thresholds go in the prompt as rough guidance; none = "
+                        "measurements only")
+    p.add_argument("--prism-pick", choices=["list", "best", "rule"], default=RepairBudget.prism_pick,
+                   help="prism roof kind: list = the closest kinds after the tier rules, the LLM picks; best = every "
+                        "kind the outline corners and face count allow, fitted, the lowest BIC offered alone; rule = all of "
+                        "them listed with distance, free numbers and BIC, the LLM picks with the BIC rule as guidance")
+    p.add_argument("--refine-order", choices=["parts", "regimes"], default=RepairBudget.refine_order,
+                   help="structure stages prism by prism (lines inside it, then its roof kind) or regime by regime")
+    p.add_argument("--refine", choices=["structure", "surfaces", "off"], default=RepairBudget.refine,
+                   help="repair loop, after the failing sub-scores (needs the DSM grid): structure = underfit faces "
+                        "(one face where the DSM has two surfaces), then shape consistency (the LLM names prisms, the "
+                        "harness fits them; default); surfaces = build the parts the DSM has and the mesh lacks; off")
+    p.add_argument("--split-gain", type=float, default=None,
+                   help="underfit regime: a split must lower the face's mean DSM distance by this, m (default 0.15)")
+    p.add_argument("--shape-slack", type=float, default=None,
+                   help="shape regime: a prism may raise the mean DSM distance over its area by this, m (default 0.05)")
+    V.add_arguments(p)
+    p.add_argument("--dsm-tolerance", type=float, default=0.0,
+                   help="repair loop: height difference to the DSM that q_fitH leaves uncharged, metres")
+    p.add_argument("--dsm-offset", choices=["fit", "none"], default="fit",
+                   help="repair loop: fit removes one vertical offset between the DSM and the pipeline mesh "
+                        "per building before the DSM is used; none uses the DSM as given")
     p.add_argument("--scorer", choices=SCORERS, default="bmqi",
                    help="gate score: stub placeholder, bmqi (vs hidden GT mesh) or bmqi-noref")
     p.add_argument("--score-min", type=float, help="override the score threshold")
@@ -181,6 +271,18 @@ def parser() -> argparse.ArgumentParser:
                    help="height inputs the LLM sees: pred (ndsm_pred, default) or gt (GT roof surface)")
     p.add_argument("--kit", choices=["kashiwa", "taito"], default="kashiwa",
                    help="case layout: kashiwa (gen-model cases) or taito (over-256 kit: measured dsm.tif; --dsm ignored)")
+    p.add_argument("--footprint", choices=["regularized", "gt", "extracted"], default="regularized",
+                   help="taito kit: which footprint outline the queue takes (courtyards are kept as holes)")
+    p.add_argument("--start-meshes", type=Path,
+                   help="taito kit: directory of <case>.obj + origins.json to start from (plane-fitting "
+                        "pipeline meshes) instead of the kit's gen_imageonly.obj (generative model)")
+    p.add_argument("--max-faces", type=int,
+                   help="face limit of the gate and of q_faces; 0 = no limit. Default: 256 (the generative "
+                        "model's sequence length), no limit on the GT DSM branch (--dsm gt, --kit taito, "
+                        "--start-meshes)")
+    p.add_argument("--pass-mark", type=float,
+                   help=f"repair loop: pass mark of the GT-free sub-scores (default {GateThresholds().intrinsic_min:g}). "
+                        "The loop works on a mesh until every sub-score reaches it; the final gate is not changed")
     p.add_argument("--skip-preflight", action="store_true", help="do not check GET /models first")
     return p
 
