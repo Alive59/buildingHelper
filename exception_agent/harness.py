@@ -112,6 +112,8 @@ class Harness:
                 self._log(bdir, log, t0)
                 return finish("unrecoverable", step, summary=log["error"])
             log["raw_output"] = raw
+            if getattr(self.llm, "last_call", None):
+                log["llm_call"] = self.llm.last_call
 
             label = "invalid output"
             try:

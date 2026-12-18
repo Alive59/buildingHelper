@@ -1,7 +1,10 @@
 """LLM clients. Each returns the raw text of one completion."""
 import base64
+import copy
+import io
 import json
 import re
+import time
 import urllib.request
 from pathlib import Path
 from typing import Protocol
@@ -122,3 +125,221 @@ class OpenAICompatLLM:
             return re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
         except Exception as e:  # network, HTTP, malformed response
             raise LLMError(f"{type(e).__name__}: {e}") from e
+
+
+ANTHROPIC_MODEL = "claude-opus-5-5"
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+_IMAGE_BYTES = 3_500_000      # the API takes 5 MB per image after base64
+_IMAGE_EDGE = 2576            # the long edge the model reads at full resolution
+
+
+def wire_schema(schema: dict) -> tuple[dict, list[str]]:
+    """The schema as the Claude API's JSON output takes it, and the top-level keys whose null became "".
+
+    The API compiles the schema into a grammar and limits it: no array sizes above one, and at most 16
+    properties with a union type. So array sizes go, `params` is always an object (all null when unused) and
+    a top-level string-or-null becomes a string with "" for none, which complete() turns back into null.
+    The harness validates every answer against the full schema as before.
+    """
+    def strip(node):
+        if isinstance(node, list):
+            return [strip(n) for n in node]
+        if not isinstance(node, dict):
+            return node
+        out = {k: strip(v) for k, v in node.items() if k not in ("maxItems", "minimum", "maximum")}
+        if out.get("minItems", 0) > 1:
+            del out["minItems"]
+        return out
+
+    wire, denulled = strip(copy.deepcopy(schema)), []
+    for key, prop in wire.get("properties", {}).items():
+        if prop.get("type") == ["string", "null"]:
+            prop["type"] = "string"
+            prop["description"] = (prop.get("description", "") + '; "" when none').lstrip("; ")
+            denulled.append(key)
+        elif key == "params" and "anyOf" in prop:
+            objects = [alt for alt in prop["anyOf"] if alt.get("type") == "object"]
+            if len(objects) == 1:
+                wire["properties"][key] = {**objects[0], "description": "every field null when the action takes none"}
+    return wire, denulled
+
+
+def extract_json(text: str) -> str:
+    """The JSON object in an answer that may carry a code fence or a sentence around it."""
+    text = text.strip()
+    fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, flags=re.S)
+    if fenced:
+        return fenced.group(1)
+    if not text.startswith("{") and "{" in text and "}" in text:
+        return text[text.index("{"):text.rindex("}") + 1]
+    return text
+
+
+class AnthropicLLM:
+    """Claude through the Messages API (official `anthropic` SDK): the online backend of the same loop.
+
+    What differs from the local client:
+    - the system prompt is a cached block; pictures shared with the previous step of the same building
+      (the roof image, the height map) are cached too;
+    - pictures come first, each under its label, the turn's text last;
+    - json_mode "schema" sends the answer schema as a JSON output format (wire_schema); if the API refuses
+      the schema the client falls back to the prompt alone ("none") for the rest of the run;
+    - thinking is adaptive and cannot be turned off; `effort` sets its depth; there is no temperature;
+    - a declined request is re-run on Anthropic's fallback model (fallbacks=True);
+    - token usage is summed in `usage`, the last call is in `last_call`.
+    Credentials: api_key, else ANTHROPIC_API_KEY, else the profile of `ant auth login`.
+    """
+
+    def __init__(self, model: str = ANTHROPIC_MODEL, api_key: str | None = None, base_url: str | None = None,
+                 json_mode: str = "schema", effort: str = "high", max_tokens: int = 16000, vision: bool = True,
+                 fallbacks: bool = True, max_retries: int = 4):
+        try:
+            import anthropic
+        except ImportError as e:
+            raise ImportError("the Claude backend needs the anthropic package: pip install anthropic") from e
+        if effort not in EFFORTS:
+            raise ValueError(f"effort must be one of {', '.join(EFFORTS)}")
+        self._sdk = anthropic
+        self.client = anthropic.Anthropic(api_key=api_key, base_url=base_url, max_retries=max_retries)
+        self.model, self.effort, self.max_tokens, self.vision = model, effort, max_tokens, vision
+        self.json_mode = "schema" if json_mode == "schema" else "none"
+        self.fallbacks = fallbacks
+        self.notes: list[str] = []
+        self.usage = {"requests": 0, "input_tokens": 0, "output_tokens": 0,
+                      "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
+        self.last_call: dict | None = None
+        self._shown: dict[str, list[tuple[str, str]]] = {}
+
+    def check(self) -> None:
+        """Credentials work and the model exists; raises LLMError with what to do otherwise."""
+        sdk = self._sdk
+        try:
+            self.client.models.retrieve(self.model)
+        except sdk.AuthenticationError as e:
+            raise LLMError("no valid Claude API credentials: run `ant auth login` or set ANTHROPIC_API_KEY "
+                           f"({e.message})") from e
+        except sdk.NotFoundError as e:
+            raise LLMError(f"model {self.model!r} is not served by the Claude API ({e.message})") from e
+        except sdk.APIStatusError as e:
+            raise LLMError(f"the Claude API answered {e.status_code}: {e.message}") from e
+        except sdk.APIConnectionError as e:
+            raise LLMError(f"cannot reach the Claude API: {e}") from e
+        except Exception as e:  # no credentials at all: the SDK raises before any request
+            raise LLMError(f"{type(e).__name__}: {e}; run `ant auth login` or set ANTHROPIC_API_KEY") from e
+
+    @staticmethod
+    def _image(path: str) -> dict:
+        data, mime = Path(path).read_bytes(), "image/png"
+        if Path(path).suffix.lower() in (".jpg", ".jpeg"):
+            mime = "image/jpeg"
+        if len(data) > _IMAGE_BYTES:
+            from PIL import Image
+            picture = Image.open(io.BytesIO(data)).convert("RGB")
+            picture.thumbnail((_IMAGE_EDGE, _IMAGE_EDGE))
+            buffer = io.BytesIO()
+            picture.save(buffer, "JPEG", quality=90)
+            data, mime = buffer.getvalue(), "image/jpeg"
+        return {"type": "image", "source": {"type": "base64", "media_type": mime,
+                                            "data": base64.standard_b64encode(data).decode()}}
+
+    def build_request(self, messages, schema, images=(), building_id: str | None = None) -> dict:
+        system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+        turns = [m for m in messages if m["role"] != "system"]
+        images = list(images) if self.vision else []
+        if images:
+            # Pictures this building also got on its previous step stay byte-identical: cache up to the last one.
+            before = self._shown.get(building_id, []) if building_id is not None else []
+            shared = next((i for i, (a, b) in enumerate(zip(images, before)) if a != b), min(len(images), len(before)))
+            parts = []
+            for i, (label, path) in enumerate(images):
+                parts += [{"type": "text", "text": label}, self._image(path)]
+                if i + 1 == shared:
+                    parts[-1]["cache_control"] = {"type": "ephemeral"}
+            parts.append({"type": "text", "text": turns[-1]["content"]})
+            turns = turns[:-1] + [{**turns[-1], "content": parts}]
+        request = {"model": self.model, "max_tokens": self.max_tokens, "messages": turns,
+                   "thinking": {"type": "adaptive", "display": "summarized"},
+                   "output_config": {"effort": self.effort}}
+        if system:
+            request["system"] = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+        if self.json_mode == "schema":
+            request["output_config"]["format"] = {"type": "json_schema", "schema": wire_schema(schema)[0]}
+        if self.fallbacks:
+            request.update(betas=[FALLBACK_BETA], fallbacks="default")
+        return request
+
+    def _send(self, request: dict, timeout_s: float):
+        client = self.client.with_options(timeout=max(timeout_s, 1.0))
+        api = client.beta.messages if "betas" in request else client.messages
+        with api.stream(**request) as stream:
+            return stream.get_final_message()
+
+    def _degrade(self, error) -> bool:
+        """A 400 that names an optional feature: drop that feature for the rest of the run and say so."""
+        text = str(getattr(error, "message", error)).lower()
+        if self.fallbacks and "fallback" in text:
+            self.fallbacks = False
+            self.notes.append(f"refusal fallback turned off, the API refused it: {text[:200]}")
+            return True
+        if self.json_mode == "schema" and any(w in text for w in ("schema", "output_config", "grammar", "compil")):
+            self.json_mode = "none"
+            self.notes.append(f"JSON output format turned off, the API refused the schema: {text[:200]}")
+            return True
+        return False
+
+    def complete(self, messages, schema, building_id, timeout_s, images=()):
+        sdk, t0, message = self._sdk, time.monotonic(), None
+        try:
+            for _ in range(3):      # at most two optional features to drop
+                try:
+                    request = self.build_request(messages, schema, images, building_id)
+                    message = self._send(request, timeout_s - (time.monotonic() - t0))
+                    break
+                except sdk.BadRequestError as e:
+                    if not self._degrade(e):
+                        raise
+        except OSError as e:
+            raise LLMError(f"cannot read image: {e}") from e
+        except (sdk.AuthenticationError, sdk.PermissionDeniedError) as e:
+            raise LLMError(f"Claude API credentials refused ({e.status_code}): {e.message}; "
+                           "run `ant auth login` or set ANTHROPIC_API_KEY") from e
+        except sdk.RateLimitError as e:
+            raise LLMError(f"Claude API rate limit, still hit after {self.client.max_retries} retries: {e.message}") from e
+        except sdk.APIStatusError as e:
+            raise LLMError(f"Claude API error {e.status_code}: {e.message}") from e
+        except sdk.AnthropicError as e:         # connection, timeout, no credentials found
+            raise LLMError(f"{type(e).__name__}: {e}") from e
+        if message is None:
+            raise LLMError("the Claude API refused the request in every form tried: " + "; ".join(self.notes))
+        if self.vision and building_id is not None:
+            self._shown[building_id] = list(images)
+
+        usage = {k: int(getattr(message.usage, k, 0) or 0) for k in self.usage if k != "requests"}
+        self.usage["requests"] += 1
+        for k, v in usage.items():
+            self.usage[k] += v
+        thinking = "\n".join(b.thinking for b in message.content if b.type == "thinking" and b.thinking)
+        self.last_call = {"model": message.model, "stop_reason": message.stop_reason, "effort": self.effort,
+                          "json_mode": self.json_mode, "seconds": round(time.monotonic() - t0, 1), **usage,
+                          "thinking_summary": thinking or None}
+        if message.stop_reason == "refusal":
+            details = getattr(message, "stop_details", None)
+            raise LLMError(f"the model declined the request (category {getattr(details, 'category', None)})")
+        text = "".join(b.text for b in message.content if b.type == "text")
+        if not text.strip():
+            hint = f"; raise --max-tokens (now {self.max_tokens})" if message.stop_reason == "max_tokens" else ""
+            raise LLMError(f"empty answer, stop reason {message.stop_reason}{hint}")
+        text = extract_json(text)
+        if self.json_mode == "schema":
+            denulled = wire_schema(schema)[1]
+            try:
+                answer = json.loads(text)
+            except json.JSONDecodeError:
+                return text         # cut off by max_tokens: the harness reports it as invalid output
+            if isinstance(answer, dict):
+                for key in denulled:
+                    if answer.get(key) == "":
+                        answer[key] = None
+                return json.dumps(answer, ensure_ascii=False)
+        return text

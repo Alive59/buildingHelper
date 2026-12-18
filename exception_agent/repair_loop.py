@@ -253,6 +253,8 @@ class RepairHarness(Harness):
                 counts["endpoint_error"] += 1
                 break
             log["raw_output"] = raw
+            if getattr(self.llm, "last_call", None):       # online client: model, tokens, seconds, thinking summary
+                log["llm_call"] = self.llm.last_call
 
             label = "invalid output"
             try:

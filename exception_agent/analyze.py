@@ -287,8 +287,8 @@ def report_markdown(result: dict) -> str:
     out = ["# Harness run analysis", ""]
     if info:
         keys = ["model", "base_url", "started", "finished", "wall_seconds", "budget", "json_mode",
-                "vision", "extra_body", "git_commit"]
-        out += [f"- **{k}**: {json.dumps(info[k]) if isinstance(info[k], dict) else info[k]}"
+                "vision", "extra_body", "effort", "llm_usage", "llm_notes", "git_commit"]
+        out += [f"- **{k}**: {json.dumps(info[k]) if isinstance(info[k], (dict, list)) else info[k]}"
                 for k in keys if k in info] + [""]
     out += ["## Totals", "", *(f"- **{k}**: {v}" for k, v in totals.items()), "",
             "## Cases", "", md_table(result["cases"], REPAIR_CASE_COLS if is_repair(result) else CASE_COLS, 120), "",

@@ -3,3 +3,4 @@ pillow  # Taito kit importer (GeoTIFF)
 numpy
 shapely  # repair loop: fit to the footprint (q_fitP)
 scipy  # repair loop: valid surfaces in the DSM (valid.py)
+anthropic  # online backend (--llm anthropic); a local model does not need it

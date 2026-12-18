@@ -25,7 +25,7 @@ from .config import Budget, RepairBudget, NO_FACE_LIMIT, GateThresholds
 from .gate import SCORERS, make_gate
 from .harness import Harness
 from .import_cases import import_case
-from .llm import AcceptLLM, OpenAICompatLLM, StubLLM
+from .llm import ANTHROPIC_MODEL, EFFORTS, AcceptLLM, AnthropicLLM, LLMError, OpenAICompatLLM, StubLLM
 from . import valid as V
 
 DEFAULT_MODEL = "Qwen3.8-Flash-Next"
@@ -117,6 +117,28 @@ def run(a: argparse.Namespace) -> Path:
         make_gate(a.scorer)  # check the scorer can load before anything runs
     except ImportError as e:
         raise SetupError(str(e)) from e
+    online = a.llm == "anthropic"
+    a.model = a.model or (ANTHROPIC_MODEL if online else DEFAULT_MODEL)
+    a.max_tokens = a.max_tokens or (16000 if online else 2048)   # online: thinking counts against it
+    if not online:
+        a.base_url, a.api_key = a.base_url or "http://localhost:8000/v1", a.api_key or "none"
+    elif a.extra_body:
+        raise SetupError("--extra-body is for a local OpenAI-compatible server; --llm anthropic takes --effort")
+    claude = None
+    if online:
+        try:
+            claude = AnthropicLLM(a.model, a.api_key, a.base_url, a.json_mode, effort=a.effort,
+                                  max_tokens=a.max_tokens, vision=not a.no_vision, fallbacks=not a.no_fallback)
+        except ImportError as e:
+            raise SetupError(str(e)) from e
+        except Exception as e:      # the SDK found no credentials
+            raise SetupError(f"{e}. Run `ant auth login` or set ANTHROPIC_API_KEY.") from e
+    if online and not a.skip_preflight:
+        print(f"[1/4] checking the Claude API serves {a.model}", flush=True)
+        try:
+            claude.check()
+        except LLMError as e:
+            raise SetupError(str(e)) from e
     if a.llm == "openai" and not a.skip_preflight:
         print(f"[1/4] checking {a.base_url} serves {a.model}", flush=True)
         preflight(a.base_url, a.model, a.api_key)
@@ -134,6 +156,8 @@ def run(a: argparse.Namespace) -> Path:
         llm = AcceptLLM()
     elif a.llm == "stub":
         llm = StubLLM(json.loads(a.stub_script.read_text()) if a.stub_script else {})
+    elif online:
+        llm = claude
     else:
         llm = OpenAICompatLLM(a.base_url, a.model, a.api_key, a.json_mode, max_tokens=a.max_tokens,
                               vision=not a.no_vision, extra_body=a.extra_body)
@@ -160,8 +184,9 @@ def run(a: argparse.Namespace) -> Path:
     structure_settings["agent"] = S.set_agent(a.refine_agent, a.refine_guidance)
     structure_settings["prism_pick"] = S.set_prism_pick(a.prism_pick)
     info = {"started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cases": ids,
-            "llm": a.llm, "model": a.model if a.llm == "openai" else a.llm,
-            "base_url": a.base_url if a.llm == "openai" else None,
+            "llm": a.llm, "model": a.model if a.llm in ("openai", "anthropic") else a.llm,
+            "base_url": a.base_url if a.llm in ("openai", "anthropic") else None,
+            "effort": a.effort if online else None, "refusal_fallback": (not a.no_fallback) if online else None,
             "json_mode": a.json_mode, "vision": not a.no_vision, "extra_body": a.extra_body,
             "max_tokens": a.max_tokens, "budget": {"steps": budget.max_steps, "minutes": budget.max_minutes,
                                                     **({"rebuilds": budget.max_rebuilds, "roof_type": budget.roof_type,
@@ -188,6 +213,8 @@ def run(a: argparse.Namespace) -> Path:
     summary = harness.run_queue(a.queue)
     info.update(finished=time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                 wall_seconds=round(time.monotonic() - t0, 1), summary=summary)
+    if online:      # tokens of the whole run; what the client had to turn off, if anything
+        info.update(llm_usage=llm.usage, llm_notes=llm.notes, json_mode=llm.json_mode)
     shutil.copytree(a.queue, a.out / "queue", dirs_exist_ok=True)
     (a.out / "run_info.json").write_text(json.dumps(info, indent=2, ensure_ascii=False))
     print(json.dumps(summary, indent=2), flush=True)
@@ -206,15 +233,21 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--queue", type=Path, default=Path("data/queue12"))
     p.add_argument("--out", type=Path, default=Path("runs/qwen12"))
     p.add_argument("--fresh", action="store_true", help="move an existing --out aside instead of stopping")
-    p.add_argument("--llm", choices=["openai", "stub", "accept"], default="openai",
-                   help="accept = no model: every surfaces or underfit region is answered with what it offers and "
+    p.add_argument("--llm", choices=["openai", "anthropic", "stub", "accept"], default="openai",
+                   help="openai = a local OpenAI-compatible server; anthropic = Claude through the Claude API "
+                        "(online, no GPU); accept = no model: every surfaces or underfit region is answered with what it offers and "
                         "the shape region is dismissed (a yardstick)")
     p.add_argument("--stub-script", type=Path, help="stub LLM only: JSON {building_id: [actions]}")
-    p.add_argument("--base-url", default="http://localhost:8000/v1")
-    p.add_argument("--model", default=DEFAULT_MODEL, help="model name as the server serves it")
-    p.add_argument("--api-key", default="none")
+    p.add_argument("--base-url", help="default http://localhost:8000/v1 (openai) or the Claude API (anthropic)")
+    p.add_argument("--model", help=f"model name as the server serves it; default {DEFAULT_MODEL} (openai) or "
+                                   f"{ANTHROPIC_MODEL} (anthropic)")
+    p.add_argument("--api-key", help="anthropic: default is ANTHROPIC_API_KEY or the `ant auth login` profile")
+    p.add_argument("--effort", choices=EFFORTS, default="high",
+                   help="anthropic: how deeply the model thinks per step (thinking cannot be turned off)")
+    p.add_argument("--no-fallback", action="store_true",
+                   help="anthropic: do not re-run a declined request on Anthropic's fallback model")
     p.add_argument("--json-mode", choices=["schema", "object", "none"], default="schema")
-    p.add_argument("--max-tokens", type=int, default=2048)
+    p.add_argument("--max-tokens", type=int, help="default 2048 (openai) or 16000 (anthropic, thinking included)")
     p.add_argument("--no-vision", action="store_true", help="do not send images to the LLM")
     p.add_argument("--extra-body", type=json.loads, default={},
                    help='JSON merged into each request, e.g. \'{"chat_template_kwargs": {"enable_thinking": false}}\'')

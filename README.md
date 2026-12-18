@@ -1,8 +1,8 @@
 # buildingHelper — exception-agent harness (prototype)
 
 Harness for buildings that failed every tier of the bulk pipeline
-(BldgXL → rule-based LoD2 → LoD1). The harness code runs the loop; a local LLM
-chooses one action per step. Covers milestones 1–2 of the v0.1 spec, plus the
+(BldgXL → rule-based LoD2 → LoD1). The harness code runs the loop; an LLM (a local
+model behind an OpenAI-compatible server, or Claude through the Claude API) chooses one action per step. Covers milestones 1–2 of the v0.1 spec, plus the
 client for milestone 3.
 
 ## Run
@@ -111,6 +111,42 @@ python -m exception_agent.rescore runs/qwen12 --scorer bmqi --cases <cases_dir>
 
 writes `runs/qwen12/rescore_bmqi/rescore.md` (per case: pipeline mesh score,
 best agent step, first step the gate would accept) and `rescore.csv` (per mesh).
+
+## Online run (Claude Opus, no GPU)
+
+The same loop with Claude through the Claude API in place of the local model: the machine needs Python,
+the case folders and network access to the API, nothing else.
+
+```bash
+pip install -r requirements.txt            # includes the anthropic SDK
+ant auth login                             # or: export ANTHROPIC_API_KEY=...
+python -m exception_agent.server_run --cases <cases_dir> --kit taito --start-meshes <dir> \
+    --llm anthropic --out runs/opus12 --queue data/queue_opus12
+```
+
+Every other flag (`--steps`, `--minutes`, `--surfaces`, `--refine`, `--refine-agent`, `--prism-pick`, the
+scorer) means what it means for the local model; regions, prompts, actions, keep rules and the gate are the
+same code. What the online backend changes:
+
+- `--model` defaults to `claude-opus-5-5`; the preflight asks the API for that model, which also checks
+  the credentials. `--base-url` and `--api-key` are optional.
+- Thinking cannot be turned off on this model. `--effort low|medium|high|xhigh|max` (default `high`) sets
+  its depth and with it the time and tokens per step; `--extra-body` does not apply. `--max-tokens`
+  defaults to 16000 because thinking counts against it. There is no temperature.
+- `--json-mode schema` (default) sends the answer schema as a JSON output format, in a form inside the
+  API's schema limits (`llm.wire_schema`: no array sizes, `params` always an object, `""` for a missing
+  `target` or `diagnosis`, turned back into null before the harness validates). If the API refuses the
+  schema, the client falls back to the prompt alone and says so in `run_info.json` (`llm_notes`).
+- Pictures come before the turn's text, each under its label. The system prompt and the pictures that a
+  building's steps share (roof image, height map) are cached, so later steps pay a tenth for them.
+- A request the model declines is re-run on Anthropic's fallback model (beta
+  `server-side-fallback-2026-07-01`); `--no-fallback` turns that off.
+- `run_info.json` gets `llm_usage` (requests and tokens of the run: input, output, cache written, cache
+  read); every step in `steps.jsonl` gets `llm_call` (model that answered, stop reason, seconds, tokens
+  and the model's own summary of its thinking).
+- A step takes longer than on a local model without thinking: raise `--minutes` (default 15 per building)
+  with `--steps`.
+- The roof image, the DSM pictures and the mesh renders of each case go to the Claude API.
 
 ## Repair loop (default for the server run)
 
@@ -322,7 +358,7 @@ final gate; per step: regime, region, action, result and the sub-scores that mov
 | `gate.py` | gate interface (topology + BRICE), stand-in gate, failure-reason formatter |
 | `diagnostics.py` | placeholder scorer; optional DSM and footprint hints (not gate conditions) |
 | `prompt.py`, `guidance.md` | per-step prompt; edit `guidance.md` for the guidance |
-| `llm.py` | stub LLM and OpenAI-compatible client (text + images) |
+| `llm.py` | stub LLM, OpenAI-compatible client and Claude API client (text + images) |
 | `render.py` | top-down render of each build, sent back to the LLM |
 | `import_cases.py` | case folders → queue entries |
 | `server_run.py` | one command on the server: preflight, import, run, zip |
