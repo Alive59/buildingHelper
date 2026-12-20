@@ -91,3 +91,24 @@ def test_the_accept_all_yardstick_judges_no_picture(tmp_path, monkeypatch):
     outcome, steps, _ = run(tmp_path, gable, [], lopsided(), llm=AcceptLLM(), refine_order="regimes", keep_by="evidence")
     assert steps[0]["action"]["action"] == "move_line" and steps[0]["result"] == "rolled_back"
     assert steps[0]["keep_evidence"]["picture"]["verdict"] == "same"
+
+
+def test_the_roof_type_rule_reaches_the_structure_actions_when_asked(tmp_path, monkeypatch):
+    seen = []
+    def refuse(self, current, candidate, building):
+        seen.append(1)
+        return "it turns 17 % of the roof from level to pitched or from pitched to level"
+    for n, (extra, result) in enumerate([({}, "kept"), ({"roof_type_structure": True}, "rolled_back"),
+                                         ({"roof_type_structure": True, "keep_by": "evidence"}, "rolled_back")]):
+        monkeypatch.setattr(R.RepairHarness, "_type_change", refuse)
+        outcome, steps, _ = run(tmp_path / str(n), gable, MOVE, lopsided(), refine_order="regimes", **extra)
+        assert steps[0]["result"] == result
+        assert ("also holds for move_line" in steps[0]["prompt"][0]["content"]) == bool(extra)
+    assert seen
+
+
+def test_a_real_gable_under_a_level_face_passes_the_roof_type_rule(tmp_path):
+    from test_structure import flat
+    outcome, steps, final = run(tmp_path, gable, [act("split_surface"), act("dismiss", diagnosis="one whole gable")],
+                                flat(7.8), refine_order="regimes", roof_type_structure=True, keep_by="evidence")
+    assert steps[0]["result"] == "kept" and steps[0]["keep_evidence"]["kept_by"] == "DSM fit"

@@ -184,7 +184,8 @@ def run(a: argparse.Namespace) -> Path:
                            roof_type=a.roof_type, surfaces=a.surfaces, refine=a.refine,
                            refine_order=a.refine_order, refine_agent=a.refine_agent,
                            refine_guidance=a.refine_guidance, prism_pick=a.prism_pick,
-                           keep_by=a.keep_by, picture_check=a.picture_check)
+                           keep_by=a.keep_by, picture_check=a.picture_check,
+                           roof_type_structure=a.roof_type_structure)
               if repair else Budget(steps, minutes))
     surfaces_settings = V.configure_from(a)
     from . import structure as S
@@ -192,6 +193,7 @@ def run(a: argparse.Namespace) -> Path:
     structure_settings["agent"] = S.set_agent(a.refine_agent, a.refine_guidance)
     structure_settings["prism_pick"] = S.set_prism_pick(a.prism_pick)
     structure_settings["keep_by"], structure_settings["picture_check"] = a.keep_by, a.picture_check
+    structure_settings["roof_type_structure"] = a.roof_type_structure
     info = {"started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cases": ids,
             "llm": a.llm, "model": a.model if a.llm == "openai" or online else a.llm,
             "base_url": a.base_url if a.llm in ("openai", "anthropic") else None,
@@ -296,6 +298,10 @@ def parser() -> argparse.ArgumentParser:
                         "sub-score or index); evidence = the GT-free scores only find defects and act as hard checks, "
                         "and an edit is kept only when the fit to the DSM improves or the LLM, shown the roof image "
                         "with the mesh before and after, finds the mesh after closer to the image")
+    p.add_argument("--roof-type-structure", action="store_true",
+                   help="apply the roof type rule (--roof-type) to move_line, split_surface, fit_prism and clean_noise "
+                        "too: an edit that turns level roof pitched or pitched roof level is undone unless the DSM "
+                        "height error over that part at least halves")
     p.add_argument("--picture-check", choices=["tie", "always"], default=RepairBudget.picture_check,
                    help="--keep-by evidence: tie = the roof image is asked only where the DSM does not decide; "
                         "always = on every edit, and an edit the image speaks against is undone")

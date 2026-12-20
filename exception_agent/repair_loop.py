@@ -203,7 +203,12 @@ class RepairHarness(Harness):
         self._system = lambda surfaces=None: repair_system_prompt(
             gate.thresholds.intrinsic_min, gate.thresholds.max_faces, fit.dsm_tolerance_m, fit.flat_share_pass,
             roof_type=budget.roof_type, surfaces=surfaces, refine=budget.refine, keep_by=budget.keep_by,
-            picture_check=budget.picture_check)
+            picture_check=budget.picture_check) + (
+            "\n\nThe roof type rule also holds for move_line, split_surface, fit_prism and clean_noise in this run, "
+            "whatever is said above: an edit of theirs that turns level roof pitched or pitched roof level is undone "
+            "unless the DSM shows it clearly, by the same measure. A step between two level roofs shows in the DSM as "
+            "a ramp; that does not make either of them pitched."
+            if budget.roof_type_structure and budget.roof_type in ("keep", "evidence") else "")
         self.system = self._system()
 
     # --- one building --------------------------------------------------------
@@ -393,7 +398,8 @@ class RepairHarness(Harness):
                     # Underfit and shape: the distance to the DSM over the area changed decides, on the mesh as built.
                     after_m = self._distance_after(candidate, building, judged["mask"])
                     log["structure"] = {k: v for k, v in judged.items() if k != "mask"} | {"after_m_built": after_m}
-                    why_not = _structure_loss(report, after, regime) or _lost_pass(report, after) or S.why_not(
+                    why_not = _structure_loss(report, after, regime) or _lost_pass(report, after) or (
+                        self._type_change(current, candidate, building) if self.budget.roof_type_structure else None) or S.why_not(
                         judged["before_m"], after_m, "move_line_direction" if judged.get("how") == "direction" else
                         "clean_noise" if judged.get("how") == "noise" else kind,
                         judged.get("offered_m"))
@@ -711,7 +717,7 @@ class RepairHarness(Harness):
         ev: dict = {"rule": "evidence", "picture_check": self.budget.picture_check, "kept_by": None}
         structure = kind in STRUCTURE_ACTIONS
         hard = _structure_loss(report, after, regime, index=False) or _lost_pass(report, after) or (
-            None if structure else self._type_change(current, candidate, building))
+            None if structure and not self.budget.roof_type_structure else self._type_change(current, candidate, building))
         if hard:
             ev["hard_check"] = hard
             return hard, ev

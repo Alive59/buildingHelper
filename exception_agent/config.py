@@ -66,6 +66,10 @@ class RepairBudget:
     # With keep_by "evidence", when the roof image is asked: "tie" = only where the DSM does not decide;
     # "always" = on every edit, and an edit the image speaks against is undone even where the DSM fit improved.
     picture_check: str = "tie"
+    # The roof type rule (`roof_type`) on the structure actions too (move_line, split_surface, fit_prism,
+    # clean_noise), which were free of it: on case07 a line move re-planed a level terrace as an 18 deg face,
+    # the DSM distance fell (the DSM shows a step as a ramp) and the hidden score lost 0.13.
+    roof_type_structure: bool = False
 
 
 @dataclass(frozen=True)

@@ -282,6 +282,11 @@ for a queue). Per building:
    agrees better with the image (`keep_evidence` in the step log). `--picture-check always` asks that on
    every edit and undoes an edit the image speaks against even where the DSM fit improved. `scores`
    (default) is the rule as it was. The hidden score and the GT stay out of the loop either way.
+   `--roof-type-structure`: the roof type rule (an edit that turns level roof pitched or pitched roof
+   level is undone unless the DSM height error over that part at least halves) also holds for
+   move_line, split_surface, fit_prism and clean_noise, which were free of it. On case07 a line move
+   re-planed a level terrace as an 18 deg face: the DSM distance fell (the DSM shows a step between two
+   level roofs as a ramp) and the hidden score lost 0.13.
    (4) What other sub-scores still fail (geometry, position).
    (5) Shape consistency: one region for the whole roof, with the roof image and a nadir view of the
    mesh in the same window (each face in its own colour with its id). The LLM names the faces that
