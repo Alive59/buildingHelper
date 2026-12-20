@@ -20,6 +20,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
+import math
 import numpy as np
 
 from .actions import RejectedOutput
@@ -125,6 +126,29 @@ def _keep_rules(picture_check: str = "tie") -> str:
             "does not show the defect.")
 
 
+CONTOUR_M = 0.5         # the roof-image check: lines of equal height on the mesh views
+
+
+def _pitch_labels(cells, min_m2: float = 6.0) -> dict:
+    """For the roof-image check: "level" or "18 deg up S" (pitch, and the compass direction the face rises
+    toward) at each larger face."""
+    out = {}
+    for _, poly, (a, b, _) in cells:
+        if poly.area < min_m2:
+            continue
+        pitch = math.degrees(math.atan(math.hypot(a, b)))
+        if pitch < 2.0:
+            text = "level"
+        else:
+            az = math.degrees(math.atan2(a, b)) % 360          # the uphill direction, clockwise from north
+            text = f"{pitch:.0f} deg up {('N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW')[int((az + 22.5) // 45) % 8]}"
+        q = poly.representative_point()
+        while text in out:
+            text += " "
+        out[text] = (q.x, q.y)
+    return out
+
+
 VERDICT_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["closer", "reason"],
     "properties": {"closer": {"type": "string", "enum": ["A", "B", "same"]}, "reason": {"type": "string"}},
@@ -132,11 +156,16 @@ VERDICT_SCHEMA = {
 VERDICT_SYSTEM = (
     "You compare two versions of the roof of one building mesh with an aerial image of the real roof.\n"
     "You get the roof image (north up, the cyan line is the building outline) and two views of the mesh roof "
-    "straight from above in the same window, version A and version B: each roof face in its own colour, shaded by "
-    "its slope with the light from the north-west, the borders between faces dark. The two versions differ in one "
-    "place, which the text names.\n"
+    "straight from above in the same window, version A and version B: each roof face in its own colour, the "
+    "borders between faces dark. The slope of a face is drawn: white lines of equal height every "
+    f"{CONTOUR_M:g} m run across a pitched face (closer together the steeper it is) and a level face has none; "
+    "larger faces carry a label, LEVEL or the pitch in degrees with the compass direction the face rises "
+    "toward (18 DEG UP S). The two versions differ in one place, which the text names; the colours of the "
+    "faces mean nothing.\n"
     "Say which version agrees better with the real roof as the image shows it there: where ridges, valleys, hips, "
-    "steps and eaves run, which parts are level and which slope, what belongs to one roof part. Look at the image "
+    "steps and eaves run, which parts are level and which slope (a terrace, a deck with equipment or planting, "
+    "a parapet around it are level roof; sheet roofing running down to an eave is pitched), what belongs to one "
+    "roof part. Look at the image "
     "first and say what it shows at that place, then compare. Shadows, roof equipment and the image's lean are "
     "not roof edges. Answer \"same\" when the image does not show the difference or both agree equally; do not "
     "guess.\n"
@@ -782,7 +811,12 @@ class RepairHarness(Harness):
             views = {}
             for name, m in (("A", rm_after if after_is_a else rm), ("B", rm if after_is_a else rm_after)):
                 path = bdir / f"step_{step:02d}_keep_{name}.png"
-                if not nadir_view([(c.source or c.id, c.polygon, c.plane) for c in m.cells], bbox, path, footprint=fp):
+                # Colours by place, not by name (an edit renames faces), and the slope drawn: an edit that
+                # turns a level face pitched moves no border, and must still show.
+                cells = sorted(((c.source or c.id, c.polygon, c.plane) for c in m.cells),
+                               key=lambda c: (round(c[1].centroid.x, 1), round(c[1].centroid.y, 1)))
+                if not nadir_view([(str(k), poly, plane) for k, (_, poly, plane) in enumerate(cells)], bbox, path,
+                                  footprint=fp, contours_m=CONTOUR_M, labels=_pitch_labels(cells)):
                     out["error"] = "the mesh could not be drawn from above"
                     return out
                 views[name] = str(path)
