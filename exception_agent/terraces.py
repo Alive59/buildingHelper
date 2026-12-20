@@ -208,26 +208,36 @@ class Reading:
                     continue
                 bands.append((name, di, dj, m, across, along))
                 self.band |= m
+        self.bands: list[dict] = []                                      # each band with the test that decided it
         for name, di, dj, m, across, along in bands:
             z = self.Z[m]
             lo, hi = float(np.percentile(z, 5)), float(np.percentile(z, 95))
+            rec = {"dir": (di, dj), "name": name, "cells": m, "lo": lo, "hi": hi, "why": "strip"}
+            self.bands.append(rec)
             # past the cells a riser or a fold spoils (their windows straddle it)
             h = WINDOW // 2
             below, above = _shifted(m, -di, -dj, h + 1, h + 4), _shifted(m, di, dj, h, h + 3)
             zb = self.Z[below]
             if not below.any() or not above.any():
+                rec["why"] = "nothing below or above it"
                 continue
             gone = float(np.isnan(zb).mean())
             with np.errstate(invalid="ignore"):
                 drop = float((zb[np.isfinite(zb)] <= lo - RISER_M).mean()) if np.isfinite(zb).any() else 0.0
+            rec.update(outline=gone, drop=drop)
             if gone + (1 - gone) * drop < SIDE_SHARE:
-                continue                                             # no riser and no outline below it
+                rec["why"] = "no riser and no outline below it"
+                continue
             with np.errstate(invalid="ignore"):
                 near = above & (np.abs(self.Z - hi) <= TOP_M)
+            rec["near"] = float(near.sum()) / float(above.sum())
             if near.sum() < SIDE_SHARE * above.sum():
-                continue                                             # the roof above it does not stand at its top
-            if not self._level_beyond(m, di, dj, hi):
-                continue                                             # ... or falls away from it: a ridge, not a tread
+                rec["why"] = "the roof above it does not stand at its top"
+                continue
+            level, rec["beyond_m"], rec["beyond_slope"] = self._level_beyond(m, di, dj, hi)
+            if not level:
+                rec["why"] = "the roof beyond its top falls away or ends: a ridge, not a tread"
+                continue
             treads = self.tread[near]
             treads = treads[treads >= 0]
             t = int(np.bincount(treads).argmax()) if len(treads) else -1
@@ -236,19 +246,23 @@ class Reading:
                 # when it is level as a whole
                 t = self._tread_by_height(near)
                 if t is None:
-                    continue                                         # what stands above it is not level roof
+                    rec["why"] = "no level roof of TREAD_M2 at its top's height"
+                    continue
             self.strip[m] = len(self.strips)
             rise = float(np.median((gv if di else gu)[m] * (di + dj)))
             self.strips.append({"dir": (di, dj), "name": name, "tread": t, "lo": lo, "hi": hi,
                                 "slope": rise, "width": across * C, "length": along * C,
                                 "riser": None if gone >= SIDE_SHARE else float(lo - np.nanmedian(zb)),
-                                "outline": gone >= SIDE_SHARE})
+                                "outline": gone >= SIDE_SHARE, "band": len(self.bands) - 1})
 
         # A band with only the outline below it shows no drop: it is a strip only when it rises the way the
         # bands with a drop below them rise (the stairs go down one way; an edge that falls off is not a strip).
         seen = {s["dir"] for s in self.strips if not s["outline"]}
         keep = [k for k, s in enumerate(self.strips) if not s["outline"] or s["dir"] in seen]
         if len(keep) < len(self.strips):
+            for k, sdef in enumerate(self.strips):
+                if k not in keep:
+                    self.bands[sdef["band"]]["why"] = "only the outline below it, and no band with a drop rises its way"
             new = -np.ones(len(self.strips) + 1, int)
             new[keep] = np.arange(len(keep))
             self.strip = new[self.strip]
@@ -329,9 +343,10 @@ class Reading:
                                       ((Tr[:, c] == sdef["tread"]) | (Tr[:, c] < 0)))[0]
                     St[rows, c] = k
 
-    def _level_beyond(self, m: np.ndarray, di: int, dj: int, hi: float) -> bool:
+    def _level_beyond(self, m: np.ndarray, di: int, dj: int, hi: float):
         """Past the top of band `m` the roof does not fall away: the medians of the rows of cells beyond it, out
-        to BEYOND_M or to the next wall, do not fall steeper than LEVEL_DEG (past a ridge they do)."""
+        to BEYOND_M or to the next wall, do not fall steeper than LEVEL_DEG (past a ridge they do).
+        Returns (level or not, how far the roof beyond it was followed in metres, its median slope or None)."""
         ds, zs, before = [], [], _shifted(m, di, dj, 1, 1)
         for k in range(max(WINDOW // 2, 2), int(round(BEYOND_M / self.C)) + 1):
             row = _shifted(m, di, dj, k, k) & ~before
@@ -345,9 +360,10 @@ class Reading:
             ds.append(k * self.C)
             zs.append(med)
         if len(ds) < 3:
-            return False
+            return False, (ds[-1] if ds else 0.0), None
         pairs = [(zs[b] - zs[a]) / (ds[b] - ds[a]) for a in range(len(ds)) for b in range(a + 1, len(ds))]
-        return float(np.median(pairs)) > -math.tan(math.radians(LEVEL_DEG))     # the median slope: equipment does not tip it
+        slope = float(np.median(pairs))                                   # the median slope: equipment does not tip it
+        return slope > -math.tan(math.radians(LEVEL_DEG)), ds[-1], slope
 
     def _tread_by_height(self, seed: np.ndarray):
         """A tread no window classed (roof equipment, small steps), found from the cells `seed` above a band:
@@ -373,6 +389,7 @@ class Reading:
         g, out, c2 = self.g, {}, self.C ** 2
         read = (self.tread >= 0) | (self.strip >= 0)
         lv = np.array(self.levels + [np.nan])
+        stair = np.array([t in self.stair_treads() for t in range(len(self.levels))] + [False])
         for name in g.names:
             m = self.face == g.code[name]
             n = int(m.sum())
@@ -383,13 +400,19 @@ class Reading:
             with np.errstate(invalid="ignore"):
                 off = np.abs(self.H - lv[self.tread]) > OFF_LEVEL_M
             treads = np.bincount(self.tread[on_tread], minlength=len(self.levels)) * c2 if on_tread.any() else np.zeros(len(self.levels))
-            two = (treads >= TREAD_M2).sum() >= 2          # a level face at the wrong height is no terrace matter; over two treads it is
-            wrong = (on_tread if pitched else (on_strip | (on_tread & off & two)))
+            # A level face at the wrong height is no terrace matter; over two treads it is, where the other tread
+            # is one of the stairs (it ends in a strip): a raised patch without one is a box on the roof.
+            two = (treads >= TREAD_M2).sum() >= 2
+            wrong = (on_tread if pitched else (on_strip | (on_tread & off & two & stair[self.tread])))
             out[name] = {"cells": m, "area": n * c2, "read": float((m & read).sum()) / n, "pitched": pitched,
                          "wrong_m2": float(wrong.sum()) * c2, "treads": treads,
                          "strip_m2": float(on_strip.sum()) * c2,
                          "strips": {int(k) for k in np.unique(self.strip[on_strip])}}
         return out
+
+    def stair_treads(self) -> set:
+        """The treads that end in a strip."""
+        return {int(s["tread"]) for s in self.strips}
 
     def polygon_of(self, mask: np.ndarray):
         """The plan area of raster cells, as a polygon with its sides on the building's directions."""
@@ -484,6 +507,25 @@ def _offer(g, rd: "Reading", group: list[str], area, info: dict):
     for k, n in order.items():
         lut[k] = n
     L = lut[lab]                                                          # -1 (outside the rim) reads the last entry: -1
+    # A level face that stands at its tread's level keeps that tread over all of it, but for another tread that
+    # really lies on it (TREAD_M2 of it, off its level): the reading moves no border between level faces that are
+    # right already. (The heights are medians over 1.25 m; beside a high wall the raster's border lies cells off,
+    # and a tread cut by it would reach onto the roof below.)
+    is_tread = np.array([k < T for k in used] + [False])
+    stairs = rd.stair_treads()
+    keeps: dict[str, tuple] = {}                                          # such a face: its tread, the other treads on it
+    for nm in group:
+        d = info[nm]
+        if d["pitched"] or not d["treads"].sum():
+            continue
+        t = int(d["treads"].argmax())
+        if t not in order or abs(float(np.nanmedian(rd.H[rd.face == g.code[nm]])) - rd.levels[t]) > OFF_LEVEL_M:
+            continue
+        real = [order[k] for k in order if k < T and k != t and k in stairs and d["treads"][k] >= TREAD_M2 and
+                abs(rd.levels[k] - rd.levels[t]) > OFF_LEVEL_M]
+        own = (rd.face == g.code[nm]) & (L >= 0) & is_tread[L] & ~np.isin(L, real)
+        L[own] = order[t]
+        keeps[nm] = (order[t], real)
     for _ in range(2):
         L = _mode_1d(_mode_1d(L, 1, len(used)), 0, len(used))
     for n in range(len(used)):                                            # islands go to what surrounds them
@@ -511,6 +553,18 @@ def _offer(g, rd: "Reading", group: list[str], area, info: dict):
         q = S._pieces(shapely.intersection(rd.polygon_of(L == n), area))
         if q:
             per_label[n] = shapely.union_all(q)
+    # ... and a face that keeps its tread keeps its border with the next face to the millimetre: what the raster
+    # gave of another tread inside it is its own.
+    for nm, (mine_n, real) in keeps.items():
+        fpoly = g.polygon(nm)
+        for n in list(per_label):
+            if n == mine_n or n in real or not is_tread[n]:
+                continue
+            inside_f = shapely.intersection(per_label[n], fpoly)
+            if inside_f.is_empty or inside_f.area < 1e-9:
+                continue
+            per_label[n] = shapely.difference(per_label[n], inside_f)
+            per_label[mine_n] = shapely.union(per_label.get(mine_n, shapely.Polygon()), inside_f)
     for nm in group:
         fpoly = g.polygon(nm)
         inside = {n: shapely.union_all(S._pieces(shapely.intersection(q, fpoly))) for n, q in per_label.items()}

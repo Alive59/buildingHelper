@@ -140,3 +140,28 @@ def test_an_edge_that_falls_off_the_other_way_is_not_a_strip():
         return np.where((x < 2) & (y >= 4) & (y < 6.5) & inside(x, y), z - 0.3 * (2 - x), z)
     rd = T.Reading(S.Grid(frame(edged), as_fitted()))
     assert len(rd.strips) == 2 and {s["name"] for s in rd.strips} == {rd.strips[0]["name"]}
+
+
+def test_a_raised_patch_on_a_level_face_is_not_a_tread_of_the_stairs():
+    def patched(x, y):                    # the stairs, and a patch 0.6 m high (5 m x 2.5 m) on the block at the top
+        return stairs(x, y) + np.where((x >= 12) & (x < 17) & (y >= 0.5) & (y < 3) & inside(x, y), 0.6, 0.0)
+    fr = frame(patched)
+    rd = T.Reading(S.Grid(fr, as_fitted()))
+    assert any(lv == pytest.approx(12.6, abs=0.05) for lv in rd.levels)          # read as a tread of its own ...
+    assert len(rd.stair_treads()) == 2 and all(rd.levels[t] < 10 for t in rd.stair_treads())
+    assert rd.faces()["R1"]["wrong_m2"] == 0                                     # ... that ends in no strip: R1 stays
+    o, = T.find_terraces(as_fitted(), fr)
+    assert o.names == ["R2", "R3", "R5", "R8"]
+    assert all(p["level"] < 10 for p in o.pieces if p["what"] == "tread")
+
+
+def test_the_reading_says_which_test_decided_each_band():
+    rd = T.Reading(S.Grid(frame(stairs), as_fitted()))
+    assert sorted(b["why"] for b in rd.bands) == ["strip", "strip"]
+    assert all(rd.bands[s["band"]]["why"] == "strip" for s in rd.strips)
+    rm = RoofMap([Cell("R1", shapely.box(0, 0, 20, 5), (0.0, 0.15, 7.25), "R1"),
+                  Cell("R2", shapely.box(0, 5, 20, 9), (0.0, -0.15, 8.75), "R2"),
+                  Cell("R3", shapely.box(0, 9, 20, 12), (0, 0, 4.0), "R3")], 0.0)
+    rd = T.Reading(S.Grid(frame(low_gable_on_a_block), rm))
+    assert rd.bands and not any(b["why"] == "strip" for b in rd.bands)
+    assert any("ridge" in b["why"] for b in rd.bands)                            # the south slope: the roof beyond falls away
