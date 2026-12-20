@@ -271,6 +271,17 @@ for a queue). Per building:
    the rule (lowest BIC, the simpler kind within about 2, dismiss when the mesh is lowest) and the LLM
    picks any listed kind, following the roof image where it clearly shows another. No 0.05 m cut-off.
    The BIC sample count is no longer raised to the kind's free numbers.
+   `--keep-by evidence` (LIAO 2026-12-20, "intrinsic BMQI as a signal and BMQI as the gate seems
+   circular"): the GT-free scores only find the defects and act as hard checks (the solid stays closed,
+   no pass mark is lost, no roof is lost); a higher index or sub-score keeps nothing, and a lower index
+   by itself undoes nothing. An edit is kept only on evidence from the inputs: the mean DSM distance over
+   the area it changed falls (for an edit outside the structure stages: the roof height error or the
+   plan area off the footprint falls, or a counted defect of the solid goes away), with no fit lost
+   beyond 0.05 m. Where the DSM does not decide, the LLM gets a second, blind call: the roof image and
+   the mesh from above before and after the edit as versions A and B, no numbers, and it answers which
+   agrees better with the image (`keep_evidence` in the step log). `--picture-check always` asks that on
+   every edit and undoes an edit the image speaks against even where the DSM fit improved. `scores`
+   (default) is the rule as it was. The hidden score and the GT stay out of the loop either way.
    (4) What other sub-scores still fail (geometry, position).
    (5) Shape consistency: one region for the whole roof, with the roof image and a nadir view of the
    mesh in the same window (each face in its own colour with its id). The LLM names the faces that

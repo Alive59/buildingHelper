@@ -183,13 +183,15 @@ def run(a: argparse.Namespace) -> Path:
     budget = (RepairBudget(steps, minutes, max_rebuilds=default.max_rebuilds if a.rebuilds is None else a.rebuilds,
                            roof_type=a.roof_type, surfaces=a.surfaces, refine=a.refine,
                            refine_order=a.refine_order, refine_agent=a.refine_agent,
-                           refine_guidance=a.refine_guidance, prism_pick=a.prism_pick)
+                           refine_guidance=a.refine_guidance, prism_pick=a.prism_pick,
+                           keep_by=a.keep_by, picture_check=a.picture_check)
               if repair else Budget(steps, minutes))
     surfaces_settings = V.configure_from(a)
     from . import structure as S
     structure_settings = S.configure(split_gain=a.split_gain, shape_slack=a.shape_slack)
     structure_settings["agent"] = S.set_agent(a.refine_agent, a.refine_guidance)
     structure_settings["prism_pick"] = S.set_prism_pick(a.prism_pick)
+    structure_settings["keep_by"], structure_settings["picture_check"] = a.keep_by, a.picture_check
     info = {"started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cases": ids,
             "llm": a.llm, "model": a.model if a.llm == "openai" or online else a.llm,
             "base_url": a.base_url if a.llm in ("openai", "anthropic") else None,
@@ -289,6 +291,14 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--refine-guidance", choices=["none", "loose"], default=RepairBudget.refine_guidance,
                    help="evidence mode: loose = the old thresholds go in the prompt as rough guidance; none = "
                         "measurements only")
+    p.add_argument("--keep-by", choices=["scores", "evidence"], default=RepairBudget.keep_by,
+                   help="what keeps an edit: scores = the rules as they were (DSM distance thresholds, a risen "
+                        "sub-score or index); evidence = the GT-free scores only find defects and act as hard checks, "
+                        "and an edit is kept only when the fit to the DSM improves or the LLM, shown the roof image "
+                        "with the mesh before and after, finds the mesh after closer to the image")
+    p.add_argument("--picture-check", choices=["tie", "always"], default=RepairBudget.picture_check,
+                   help="--keep-by evidence: tie = the roof image is asked only where the DSM does not decide; "
+                        "always = on every edit, and an edit the image speaks against is undone")
     p.add_argument("--prism-pick", choices=["list", "best", "rule"], default=RepairBudget.prism_pick,
                    help="prism roof kind: list = the closest kinds after the tier rules, the LLM picks; best = every "
                         "kind the outline corners and face count allow, fitted, the lowest BIC offered alone; rule = all of "

@@ -35,6 +35,11 @@ class StubLLM:
         self.cursor: dict[str, int] = {}
 
     def complete(self, messages, schema, building_id, timeout_s, images=()):
+        if "closer" in (schema.get("properties") or {}):     # the roof-image check of --keep-by evidence
+            verdicts = self.script.get(building_id, [])      # scripted under "<building id>#keep", else "same"
+            i = self.cursor.get(building_id, 0)
+            self.cursor[building_id] = i + 1
+            return json.dumps(verdicts[i] if i < len(verdicts) else {"closer": "same", "reason": "stub"})
         steps = self.script.get(building_id, [])
         i = self.cursor.get(building_id, 0)
         self.cursor[building_id] = i + 1
@@ -53,6 +58,8 @@ class AcceptLLM:
 
     def complete(self, messages, schema, building_id, timeout_s, images=()):
         import re
+        if "closer" in (schema.get("properties") or {}):     # the roof-image check: no model, no judgement
+            return json.dumps({"closer": "same", "reason": "accept-all yardstick"})
         user = messages[-1]["content"]
         empty = {k: None for k in schema["properties"]["params"]["anyOf"][0]["required"]}
         if "\n- split_surface:" in user:          # an underfit region: the split or the rounded edge on offer

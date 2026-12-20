@@ -57,6 +57,15 @@ class RepairBudget:
     # How a prism's roof kind is chosen (LIAO, 2026-12-18): "list" = the closest kinds after the tier rules, the
     # LLM picks one; "best" = every kind the outline and face count allow, fitted, the lowest BIC offered alone.
     prism_pick: str = "list"
+    # What keeps an edit (LIAO, 2026-12-20: the GT-free index as both the signal and the gate is circular):
+    # "scores" = the rules as they were (DSM distance thresholds for the structure actions, a risen sub-score or
+    # index for the others); "evidence" = the GT-free scores only find defects and act as hard checks (solid,
+    # pass marks, roof), and an edit is kept only on evidence from the inputs: the fit to the DSM improves, or
+    # the LLM, shown the roof image with the mesh before and after, finds the mesh after closer to the image.
+    keep_by: str = "scores"
+    # With keep_by "evidence", when the roof image is asked: "tie" = only where the DSM does not decide;
+    # "always" = on every edit, and an edit the image speaks against is undone even where the DSM fit improved.
+    picture_check: str = "tie"
 
 
 @dataclass(frozen=True)

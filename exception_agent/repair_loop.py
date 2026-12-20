@@ -29,7 +29,7 @@ from .fit import FitParams, prefit_dsm, roof_type_change, roof_type_evidence
 from .gate import Gate
 from .harness import Harness
 from .intrinsic import REGIME_OF, IntrinsicReport, IntrinsicScorer
-from .llm import LLMClient, LLMError
+from .llm import LLMClient, LLMError, extract_json
 from .local_fix import FixError, apply_local_fix
 from .localize import Region, localize
 from .mesh import Mesh
@@ -50,7 +50,8 @@ TOPOLOGY_FIRST = ("topology", "walls", "regularity", "face budget")   # intrinsi
 
 def repair_system_prompt(threshold: float, max_faces: int, tolerance_m: float, flat_share: float = 0.65,
                          guidance_path: Path = GUIDANCE_PATH, roof_type: str = "evidence",
-                         surfaces: str | None = None, refine: str = "surfaces") -> str:
+                         surfaces: str | None = None, refine: str = "surfaces", keep_by: str = "scores",
+                         picture_check: str = "tie") -> str:
     scores = (f"- every sub-score at or above {threshold:g}, q_topo exactly 1 (a closed solid has no open edge "
               "at all)" + (f", the face count at most {max_faces}" if max_faces < NO_FACE_LIMIT else "") + "\n"
               "- q_topo, q_topoR: a closed solid with a sound roof (no open edges, no edge with more than two "
@@ -95,12 +96,58 @@ def repair_system_prompt(threshold: float, max_faces: int, tolerance_m: float, f
                  f"over the prism's area rises by more than {S.SHAPE_SLACK_M:g} m, a pass mark is lost or the solid "
                  "breaks. The roof type rule above does not apply to split_surface and fit_prism.\n"
                  if surfaces and refine == "structure" and S.AGENT != "evidence" else "")
-              + "- index: close to the lowest sub-score. An edit is kept only when it gains something: the index "
-              "does not drop, no sub-score that passed fails, and a sub-score rises, a defect goes away or the "
-              "plan comes closer to the footprint by more than the other sub-scores lose. Otherwise the mesh "
-              "is put back as it was.")
+              + ("- index: close to the lowest sub-score. An edit is kept only when it gains something: the index "
+                 "does not drop, no sub-score that passed fails, and a sub-score rises, a defect goes away or the "
+                 "plan comes closer to the footprint by more than the other sub-scores lose. Otherwise the mesh "
+                 "is put back as it was." if keep_by != "evidence" else _keep_rules(picture_check)))
     return (f"{guidance_path.read_text().strip()}\n\n## Scores (fixed; you cannot change them)\n{scores}\n\n"
             f"## Output JSON schema\n{json.dumps(REPAIR_SCHEMA, ensure_ascii=False)}")
+
+
+def _keep_rules(picture_check: str = "tie") -> str:
+    """What keeps an edit with keep_by "evidence": the scores are signals and hard checks, the inputs decide."""
+    return ("- keeping an edit (this replaces the keep rules named with the regimes above): the scores find the "
+            "defects and act as hard checks only. An edit is undone when the solid breaks, a sub-score that passed "
+            "fails, or roof is lost; a higher index or sub-score is never a reason to keep an edit. Past the hard "
+            "checks, an edit is kept only on evidence from the inputs: the fit to the DSM improves (the mean "
+            "distance to the DSM over the area the edit changed falls; for an edit outside the structure stages, "
+            "the roof height error or the plan area off the footprint falls, or a counted defect of the solid goes "
+            f"away), with no fit lost beyond {S.FIT_CAP_M:g} m, the DSM's own noise. "
+            + ("Where the DSM does not decide, a second look decides: the roof image is compared with the mesh "
+               "before and after the edit, without the numbers, and the edit is kept only when the mesh after it "
+               "agrees better with the image."
+               if picture_check != "always" else
+               "Every edit also gets a second look: the roof image is compared with the mesh before and after the "
+               "edit, without the numbers. An edit the image speaks against is undone even where the DSM fit "
+               "improved, and an edit that does not improve the DSM fit is kept only when the mesh after it agrees "
+               "better with the image.")
+            + " So name in `reason` what in the roof image supports the edit, and dismiss a region where the image "
+            "does not show the defect.")
+
+
+VERDICT_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["closer", "reason"],
+    "properties": {"closer": {"type": "string", "enum": ["A", "B", "same"]}, "reason": {"type": "string"}},
+}
+VERDICT_SYSTEM = (
+    "You compare two versions of the roof of one building mesh with an aerial image of the real roof.\n"
+    "You get the roof image (north up, the cyan line is the building outline) and two views of the mesh roof "
+    "straight from above in the same window, version A and version B: each roof face in its own colour, shaded by "
+    "its slope with the light from the north-west, the borders between faces dark. The two versions differ in one "
+    "place, which the text names.\n"
+    "Say which version agrees better with the real roof as the image shows it there: where ridges, valleys, hips, "
+    "steps and eaves run, which parts are level and which slope, what belongs to one roof part. Look at the image "
+    "first and say what it shows at that place, then compare. Shadows, roof equipment and the image's lean are "
+    "not roof edges. Answer \"same\" when the image does not show the difference or both agree equally; do not "
+    "guess.\n"
+    "Answer with one JSON object: {\"closer\": \"A\" | \"B\" | \"same\", \"reason\": what in the image "
+    "decides it}.")
+WHAT_CHANGED = {
+    "move_line": "where the line between two roof faces runs (a ridge, valley, hip or step moved or turned)",
+    "split_surface": "one roof face, cut into several faces in one version",
+    "fit_prism": "the roof kind of one roof part (its faces rebuilt as one prism in one version)",
+    "clean_noise": "small faces or thin parts of faces, given to their neighbours in one version",
+}
 
 
 def _evidence_rules() -> str:
@@ -155,7 +202,8 @@ class RepairHarness(Harness):
         self.localizer_errors: list[str] = []
         self._system = lambda surfaces=None: repair_system_prompt(
             gate.thresholds.intrinsic_min, gate.thresholds.max_faces, fit.dsm_tolerance_m, fit.flat_share_pass,
-            roof_type=budget.roof_type, surfaces=surfaces, refine=budget.refine)
+            roof_type=budget.roof_type, surfaces=surfaces, refine=budget.refine, keep_by=budget.keep_by,
+            picture_check=budget.picture_check)
         self.system = self._system()
 
     # --- one building --------------------------------------------------------
@@ -353,6 +401,14 @@ class RepairHarness(Harness):
                                + (f"{after_m:.2f} m" if after_m is not None else "not measured"))
                 else:
                     why_not = self._type_change(current, candidate, building) or _no_gain(report, after, model, build_model(candidate, ground), regime)
+                if self.budget.keep_by == "evidence" and kind not in SURFACE_ACTIONS:
+                    # The scores are hard checks here; what keeps the edit is evidence from the inputs.
+                    why_not, log["keep_evidence"] = self._keep_by_evidence(
+                        kind, regime, region, report, after, current, candidate, model, building, judged,
+                        after_m if kind in STRUCTURE_ACTIONS else None, bdir, step, bid, deadline)
+                    seen = log["keep_evidence"].get("picture") or {}
+                    if seen.get("verdict"):
+                        change += f"; roof image: the mesh {_VERDICT_TEXT[seen['verdict']]}"
                 keep = why_not is None
                 verdict = "KEPT" if keep else f"ROLLED BACK: {why_not}, the mesh is as before"
                 log["result"] = "kept" if keep else "rolled_back"
@@ -646,6 +702,119 @@ class RepairHarness(Harness):
                     "(a face steep enough to count as a wall): the edit is refused")
         return None
 
+    def _keep_by_evidence(self, kind: str, regime: str | None, region: Region | None, report: IntrinsicReport,
+                          after: IntrinsicReport, current: Mesh, candidate: Mesh, model: SurfaceModel,
+                          building: dict, judged: dict | None, after_m: float | None, bdir: Path, step: int,
+                          bid: str, deadline: float) -> tuple[str | None, dict]:
+        """keep_by "evidence": (why the edit is undone or None, what was measured and seen, for the log).
+        The GT-free scores are hard checks only; the DSM fit and the roof image decide."""
+        ev: dict = {"rule": "evidence", "picture_check": self.budget.picture_check, "kept_by": None}
+        structure = kind in STRUCTURE_ACTIONS
+        hard = _structure_loss(report, after, regime, index=False) or _lost_pass(report, after) or (
+            None if structure else self._type_change(current, candidate, building))
+        if hard:
+            ev["hard_check"] = hard
+            return hard, ev
+        # 1. The fit to the inputs, measured.
+        if structure:
+            before_m = judged["before_m"]
+            if after_m is None:
+                return "the DSM distance could not be measured after the edit", ev
+            fits = {"DSM distance over the area changed": (before_m, after_m, "m")}
+            repaired = False
+        else:
+            fits = {name: (was, now, "m2" if "area" in name else "m") for name, (was, now) in _misfit(report, after).items()}
+            repaired = _structure(after) < _structure(report) or \
+                defect_count(build_model(candidate, building["ground_z"])) < defect_count(model)
+        eps = {"m": FIT_GAIN_M, "m2": PLAN_GAIN_M2}
+        cap = {"m": S.FIT_CAP_M, "m2": PLAN_CAP_M2}
+        ev["fit"] = {name: {"before": round(was, 4), "after": round(now, 4), "unit": unit} for name, (was, now, unit) in fits.items()}
+        worse = [f"{name} {was:.2f} -> {now:.2f} {unit} (at most {cap[unit]:g} {unit} worse is allowed)"
+                 for name, (was, now, unit) in fits.items() if now > was + cap[unit]]
+        if worse:
+            return "the fit to the inputs gets worse: " + "; ".join(worse), ev
+        better = [name for name, (was, now, unit) in fits.items() if now <= was - eps[unit]]
+        ev["fit_improves"], ev["defect_repaired"] = bool(better), repaired
+        measured = bool(better) or repaired
+        # 2. The roof image, judged by the LLM without the numbers.
+        ask = self.budget.picture_check == "always" or not measured
+        verdict = None
+        if ask:
+            ev["picture"] = self._picture_verdict(kind, region, model, candidate, building, bdir, step, bid, deadline)
+            verdict = ev["picture"].get("verdict")
+        if verdict == "before_closer":
+            return ("the roof image agrees better with the mesh before the edit: "
+                    + str(ev["picture"].get("reason") or "")[:300]), ev
+        if measured:
+            ev["kept_by"] = "defect repaired" if repaired and not better else "DSM fit"
+            return None, ev
+        if verdict == "after_closer":
+            ev["kept_by"] = "roof image"
+            return None, ev
+        shown = "; ".join(f"{name} {was:.3f} -> {now:.3f} {unit}" for name, (was, now, unit) in fits.items()) or "no fit measure moved"
+        return ("nothing in the inputs supports the edit: the fit does not improve (" + shown + ") and the roof image "
+                + ("does not tell the two meshes apart" if verdict == "same" else "could not be compared")), ev
+
+    def _picture_verdict(self, kind: str, region: Region | None, model: SurfaceModel, candidate: Mesh, building: dict,
+                         bdir: Path, step: int, bid: str, deadline: float) -> dict:
+        """A second, blind look: the roof image and the mesh from above before and after the edit, as A and B
+        in an order the step number sets. {"verdict": after_closer | before_closer | same | None, ...}."""
+        out: dict = {"asked": False, "verdict": None}
+        try:
+            frame, rm, _ = S.state_of(model, building)
+            rm_after = RoofMap.from_model(build_model(candidate, building["ground_z"]))
+            bbox, fp = (region.bbox if region is not None else None) or fp_bbox(frame.footprint), frame.footprint
+            refs = building.get("refs") or {}
+            roof = bdir / f"step_{step:02d}_keep_roof.png"
+            if not refs.get("roof_image") or not image_closeup(
+                    Path(building.get("_queue_dir", ".")) / refs["roof_image"], refs["roof_image_frame"], bbox, roof,
+                    polylines=[np.asarray(line)[:, :2] for line in (region.polylines if region is not None else [])],
+                    footprint=fp):
+                out["error"] = "no roof image of this place"
+                return out
+            after_is_a = (step + sum(map(ord, bid))) % 2 == 0
+            views = {}
+            for name, m in (("A", rm_after if after_is_a else rm), ("B", rm if after_is_a else rm_after)):
+                path = bdir / f"step_{step:02d}_keep_{name}.png"
+                if not nadir_view([(c.source or c.id, c.polygon, c.plane) for c in m.cells], bbox, path, footprint=fp):
+                    out["error"] = "the mesh could not be drawn from above"
+                    return out
+                views[name] = str(path)
+        except Exception as e:
+            out["error"] = f"pictures: {e}"
+            return out
+        images = [("Roof image (north up, the cyan line is the building outline"
+                   + (", the magenta line marks the place" if region is not None and region.polylines else "") + "):", str(roof)),
+                  ("Mesh roof from above, version A (same window):", views["A"]),
+                  ("Mesh roof from above, version B (same window):", views["B"])]
+        user = (f"Building {bid}" + (f", at [{region.title}]" if region is not None else "") + ".\n"
+                f"The two versions differ in: {WHAT_CHANGED.get(kind, 'one local edit of the roof (' + kind + ')')}.\n"
+                "Pictures, in order: " + "; ".join(label.rstrip(":") for label, _ in images) + ".\n"
+                "Which version agrees better with the real roof as the roof image shows it at that place: A, B, or same?")
+        out.update(asked=True, order="A = after the edit" if after_is_a else "A = before the edit",
+                   images=images, prompt=user)
+        try:
+            raw = self.llm.complete([{"role": "system", "content": VERDICT_SYSTEM}, {"role": "user", "content": user}],
+                                    VERDICT_SCHEMA, f"{bid}#keep", max(deadline - time.monotonic(), 1.0), images)
+        except LLMError as e:
+            out["error"] = f"LLM endpoint failed: {e}"
+            return out
+        out["raw_output"] = raw
+        if getattr(self.llm, "last_call", None):
+            out["llm_call"] = self.llm.last_call
+        try:
+            answer = json.loads(extract_json(raw))
+            closer = answer.get("closer") if isinstance(answer, dict) else None
+        except (ValueError, TypeError):
+            closer = None
+        if closer not in ("A", "B", "same"):
+            out["error"] = "the answer names neither A, B nor same"
+            return out
+        out["reason"] = str(answer.get("reason") or "")
+        out["verdict"] = "same" if closer == "same" else (
+            "after_closer" if (closer == "A") == after_is_a else "before_closer")
+        return out
+
     @staticmethod
     def _distance_after(candidate: Mesh, building: dict, mask) -> float | None:
         try:
@@ -891,6 +1060,17 @@ class RepairHarness(Harness):
         return result
 
 
+FIT_GAIN_M = 0.005      # keep_by "evidence": a DSM distance or height error that falls by less than this did not fall
+PLAN_GAIN_M2 = 0.1      # ... and a plan area off the footprint that falls by less than this did not fall
+PLAN_CAP_M2 = 0.5       # ... and one that rises by more than this is a fit lost (the slack of the lost-roof check)
+_VERDICT_TEXT = {"after_closer": "after the edit agrees better", "before_closer": "before the edit agrees better",
+                 "same": "before and after agree equally"}
+
+
+def fp_bbox(footprint) -> tuple:
+    return tuple(float(v) for v in footprint.bounds)
+
+
 GAIN = 1e-3  # a sub-score that rises by less than this did not rise
 DROP = 5e-3  # an index that falls by less than this did not fall: a moved vertex shifts the fit scores a little
 
@@ -913,10 +1093,11 @@ def _below(after, *others) -> list[str]:
             if any(o is not None and v < o.subscores.get(k, 0.0) - GAIN for o in others)]
 
 
-def _structure_loss(before: IntrinsicReport, after: IntrinsicReport, regime: str | None = None) -> str | None:
-    """Why an edit is undone for what it does to the solid, or None: a dropped index, more open
-    or over-shared edges, more faces than the limit."""
-    if after.index < before.index - DROP:
+def _structure_loss(before: IntrinsicReport, after: IntrinsicReport, regime: str | None = None,
+                    index: bool = True) -> str | None:
+    """Why an edit is undone for what it does to the solid, or None: a dropped index (not with
+    `index` False: the hard checks alone), more open or over-shared edges, more faces than the limit."""
+    if index and after.index < before.index - DROP:
         return "the index dropped"
     more = _structure(after) - _structure(before)
     if more > 0 and regime != "topology":
