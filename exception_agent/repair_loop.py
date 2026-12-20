@@ -251,7 +251,7 @@ class RepairHarness(Harness):
             "face per tread and one sloped face per strip, borders along the building's directions. The DSM shows "
             "such a step as a short ramp, so a pitched plane through strip and tread fits it about as well as the "
             "terrace does: the distance does not decide it, the roof image does. The roof type rule does not "
-            "apply to fit_terraces, and the faces it makes are not offered other roof kinds afterwards."
+            "apply to fit_terraces, and the faces it makes are not offered other roof kinds or as underfit faces afterwards."
             if budget.terraces else "")
         self.system = self._system()
 
@@ -473,6 +473,8 @@ class RepairHarness(Harness):
                           + f" -> {verdict}; {change}")
             if keep and region is not None and region.kind in ("prism", "terraces") and region.shape is not None:
                 building["parts_done"].append(region.shape)        # this prism is done: on to the next
+            if keep and region is not None and region.kind == "terraces" and region.shape is not None:
+                building.setdefault("terraces_done", []).append(region.shape)   # its faces are not underfit faces
             if keep and region is not None and region.regime == "noise" and (region.data or {}).get("offer") is not None:
                 building.setdefault("noise_moved", []).extend((region.data.get("used") or region.data["offer"]).pieces)
             if keep:

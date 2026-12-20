@@ -165,3 +165,12 @@ def test_the_reading_says_which_test_decided_each_band():
     rd = T.Reading(S.Grid(frame(low_gable_on_a_block), rm))
     assert rd.bands and not any(b["why"] == "strip" for b in rd.bands)
     assert any("ridge" in b["why"] for b in rd.bands)                            # the south slope: the roof beyond falls away
+
+
+def test_faces_of_a_kept_terraces_step_are_not_offered_as_underfit():
+    from exception_agent.localize import on_terraces
+    strip, elsewhere = shapely.box(0, 6.5, 20, 8), shapely.box(0, 0, 20, 4)
+    assert not on_terraces({}, [strip])
+    done = {"terraces_done": [shapely.box(0, 4, 20, 12)]}
+    assert on_terraces(done, [strip]) and not on_terraces(done, [elsewhere])
+    assert not on_terraces(done, [shapely.box(0, 2, 20, 5)])                     # a third of it: still offered

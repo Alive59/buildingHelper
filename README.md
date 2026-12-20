@@ -304,7 +304,9 @@ for a queue). Per building:
    from above with the slope drawn, and takes or dismisses it. The roof-type rule does not apply to
    this action (it turns level roof pitched and pitched roof level on purpose, on the riser evidence),
    and with `--keep-by evidence` it is kept unless the DSM distance gets worse by more than 0.05 m (a
-   plane through strip and tread lies as close to the DSM as the two do, so no gain is asked).
+   plane through strip and tread lies as close to the DSM as the two do, so no gain is asked). The faces
+   of a kept step are not offered other roof kinds, nor as underfit faces (a strip reads as a narrow
+   face between two neighbours and was given away again on case07).
    All numbers are a first choice and not yet tuned on real roofs.
    (4) What other sub-scores still fail (geometry, position).
    (5) Shape consistency: one region for the whole roof, with the roof image and a nadir view of the

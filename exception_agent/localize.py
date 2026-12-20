@@ -654,6 +654,17 @@ def localize_terraces(model: SurfaceModel, building: dict, th: GateThresholds, f
     return sorted(out, key=lambda r: -r.severity)
 
 
+def on_terraces(building: dict, polygons: list) -> bool:
+    """Half or more of this plan area lies where a kept fit_terraces step cut the roof into treads and strips."""
+    done = building.get("terraces_done")
+    if not done or not polygons:
+        return False
+    from . import structure as S
+    shapely = S._shapely()
+    area = shapely.union_all(list(polygons))
+    return area.area > 0 and shapely.intersection(area, shapely.union_all(list(done))).area >= 0.5 * area.area
+
+
 def localize_underfit(model: SurfaceModel, building: dict, th: GateThresholds, fit: FitParams) -> list[Region]:
     """One region per roof face that the DSM shows to be two surfaces: two planes along one
     straight line (a fold or a step), or a narrow face where its neighbours meet (a rounded
@@ -664,6 +675,8 @@ def localize_underfit(model: SurfaceModel, building: dict, th: GateThresholds, f
     for o in S.underfit_of(model, building):
         if o.sid not in model.surfaces:
             continue
+        if on_terraces(building, [p["polygon"] for p in o.pieces]):
+            continue            # a face a kept terraces step made (a strip reads as a narrow face between two others)
         s = model.surfaces[o.sid]
         cx, cy = o.pieces[0]["polygon"].representative_point().coords[0]
         pl = o.pieces[0]["plane"]
