@@ -70,6 +70,9 @@ class RepairBudget:
     # clean_noise), which were free of it: on case07 a line move re-planed a level terrace as an 18 deg face,
     # the DSM distance fell (the DSM shows a step as a ramp) and the hidden score lost 0.13.
     roof_type_structure: bool = False
+    # The terraced reading (terraces.py; LIAO 2026-12-20, case07): after noise, faces that the DSM shows as level
+    # treads with a sloped strip on the downhill edge are offered one re-cut along the building's directions.
+    terraces: bool = False
 
 
 @dataclass(frozen=True)

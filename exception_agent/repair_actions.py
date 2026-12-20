@@ -18,7 +18,7 @@ _ROOF_KINDS = [k.name for k in _KINDS]
 
 FOOTPRINT_ACTIONS = ("clip_to_footprint", "extend_to_footprint")     # footprint_fix.py: act on the region's area
 SURFACE_ACTIONS = ("build_part", "replane_surface")                   # valid.py + roofmap.py: what the DSM proposes
-STRUCTURE_ACTIONS = ("split_surface", "fit_prism", "move_line", "clean_noise")                    # structure.py + roofmap.py: underfit, shape
+STRUCTURE_ACTIONS = ("split_surface", "fit_prism", "move_line", "clean_noise", "fit_terraces")                    # structure.py + roofmap.py: underfit, shape
 OTHER_ACTIONS = ("dismiss", "rebuild_full", "give_up")
 REPAIR_ACTIONS = LOCAL_ACTIONS + FOOTPRINT_ACTIONS + SURFACE_ACTIONS + STRUCTURE_ACTIONS + OTHER_ACTIONS
 
@@ -103,6 +103,10 @@ ACTION_HELP = {
                   "They are replaced by that kind fitted to the DSM over their area, along the building's directions, "
                   "the faces cut where its planes meet. Kept unless the mean distance to the DSM over that area rises by more than "
                   "the region says, or the solid breaks."),
+    "fit_terraces": ("No target. The faces the region names are cut again as the DSM reads there, along the "
+                     "building's directions: one level face per tread (faces on one tread become one face) and one "
+                     "sloped face per strip, as offered (the magenta lines are the new borders). Walls are made "
+                     "where treads stand apart."),
     "snap_wall": "`target`: a wall. `params.footprint_edge`: index k of the footprint edge whose line the wall moves to.",
     "straighten_wall": "`target`: a wall. Its plane becomes vertical through its centre.",
     "merge_surfaces": "`params.surfaces`: two or more neighbouring surfaces of one kind; they become one plane.",

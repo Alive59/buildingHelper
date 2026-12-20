@@ -284,6 +284,17 @@ def state_of(model, building: dict) -> tuple[V.Frame, RoofMap, Grid] | None:
     return _LAST["value"]
 
 
+def terraces_of(model, building: dict) -> list:
+    """The terraced reading's offers for this mesh (terraces.py), found once per mesh."""
+    st = state_of(model, building)
+    if st is None:
+        return []
+    if _LAST.get("terraces") is None:
+        from .terraces import find_terraces
+        _LAST["terraces"] = find_terraces(st[1], st[0])
+    return _LAST["terraces"]
+
+
 def underfit_of(model, building: dict) -> list:
     st = state_of(model, building)
     if st is None:
@@ -466,7 +477,7 @@ def _best_cut(t: np.ndarray, onB: np.ndarray) -> tuple[float, float, bool]:
 
 @dataclass
 class Offer:
-    kind: str                       # "split" | "rounded"
+    kind: str                       # "split" | "rounded" | "line" | "noise" | "terrace"
     sid: str
     roofmap: RoofMap                # the map with the change made
     mask: np.ndarray                # DSM cells the distance is measured on

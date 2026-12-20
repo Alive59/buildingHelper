@@ -65,6 +65,9 @@ class AcceptLLM:
         if "\n- split_surface:" in user:          # an underfit region: the split or the rounded edge on offer
             return json.dumps({"action": "split_surface", "reason": "accept-all yardstick", "target": None,
                                "params": empty, "geometry": None, "diagnosis": None})
+        if "\n- fit_terraces:" in user:           # terraces: the re-cut on offer
+            return json.dumps({"action": "fit_terraces", "reason": "accept-all yardstick", "target": None,
+                               "params": empty, "geometry": None, "diagnosis": None})
         if "\n- clean_noise:" in user:            # noise: the tiny face or sliver goes to its neighbours
             return json.dumps({"action": "clean_noise", "reason": "accept-all yardstick", "target": None,
                                "params": empty, "geometry": None, "diagnosis": None})

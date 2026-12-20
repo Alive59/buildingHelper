@@ -1,0 +1,101 @@
+"""The terraced reading: level treads with a sloped strip on the downhill edge (terraces.py, --terraces)."""
+import json
+
+import numpy as np
+import pytest
+
+shapely = pytest.importorskip("shapely")
+pytest.importorskip("scipy")
+
+from exception_agent import structure as S
+from exception_agent import terraces as T
+from exception_agent.gate import structure_defects
+from exception_agent.llm import AcceptLLM
+from exception_agent.roofmap import Cell, RoofMap
+from test_structure import act, frame, gable, hip_and_box, hip_mesh, inside, lopsided, run, two_levels
+
+
+def stairs(x, y):
+    """Rising toward the south: a block at 12 m (y < 4); a tread at 9 m (4..6.5) with a strip (6.5..8) falling
+    to 8.4 m above a wall; a tread at 6 m (8..10.5) with a strip (10.5..12) falling to 5.4 m at the outline."""
+    z = np.where(y < 4, 12.0, np.where(y < 6.5, 9.0, np.where(y < 8, 9.0 - 0.4 * (y - 6.5),
+                 np.where(y < 10.5, 6.0, 6.0 - 0.4 * (y - 10.5)))))
+    return np.where(inside(x, y), z, 0.0)
+
+
+def as_fitted():
+    """As a plane fit leaves it: tilted faces laid through strip and tread (R3, R5), a level leftover (R8)
+    behind a border that runs off the building's directions, one level face over a tread and its strip (R2)."""
+    return RoofMap([Cell("R1", shapely.box(0, 0, 20, 4), (0, 0, 12.0), "R1"),
+                    Cell("R3", shapely.box(0, 4, 9, 8), (0.0, -0.15, 9.75), "R3"),
+                    Cell("R8", shapely.Polygon([(9, 4), (20, 4), (20, 5.5), (9, 6.5)]), (0, 0, 8.95), "R8"),
+                    Cell("R5", shapely.Polygon([(9, 6.5), (20, 5.5), (20, 8), (9, 8)]), (0.0, -0.3, 10.8), "R5"),
+                    Cell("R2", shapely.box(0, 8, 20, 12), (0, 0, 5.85), "R2")], 0.0)
+
+
+def test_the_dsm_is_read_as_treads_and_strips_with_their_evidence():
+    rd = T.Reading(S.Grid(frame(stairs), as_fitted()))
+    assert [round(v, 1) for v in rd.levels] == [12.0, 9.0, 6.0]
+    upper, lower = sorted(rd.strips, key=lambda s: -s["hi"])
+    assert upper["tread"] == 1 and not upper["outline"] and upper["riser"] == pytest.approx(2.7, abs=0.2)
+    assert lower["tread"] == 2 and lower["outline"]
+    assert all(s["width"] == pytest.approx(1.5, abs=0.3) and 0.3 < s["slope"] < 0.45 for s in rd.strips)
+    faces = rd.faces()
+    assert faces["R1"]["wrong_m2"] == 0 and faces["R8"]["wrong_m2"] == 0
+    assert faces["R3"]["wrong_m2"] > 15 and faces["R2"]["wrong_m2"] > 25       # pitched over a tread; level over a strip
+
+
+def test_the_offer_cuts_the_faces_into_one_face_per_tread_and_strip_along_the_building():
+    fr = frame(stairs)
+    o, = T.find_terraces(as_fitted(), fr)
+    assert o.kind == "terrace" and o.names == ["R2", "R3", "R5", "R8"]          # R8 and R5 join: same tread, same strip
+    assert o.before_m > 0.09 and o.after_m < 0.02
+    kinds = sorted((p["what"], round(p["polygon"].area)) for p in o.pieces)
+    assert [k for k, _ in kinds] == ["strip", "strip", "tread", "tread"]
+    assert all(abs(a - want) <= 3 for (_, a), want in zip(kinds, (30, 30, 50, 50)))
+    for p in o.pieces:                                                           # level treads, strips rising toward the south
+        a, b, _ = p["plane"]
+        assert (abs(a) < 1e-6 and abs(b) < 1e-6) if p["what"] == "tread" else (abs(a) < 1e-6 and -0.45 < b < -0.3)
+    lower = next(p for p in o.pieces if p["what"] == "tread" and p["level"] < 7)
+    assert lower["polygon"].bounds[1] == pytest.approx(8.0, abs=1e-6)            # the riser stays where the faces had it
+    mesh = o.roofmap.to_mesh()
+    assert not sum(structure_defects(mesh).values())
+    assert mesh.top_z_at(15, 5.0) == pytest.approx(9.0, abs=0.05) and mesh.top_z_at(4, 7.5) == pytest.approx(8.6, abs=0.1)
+    assert mesh.top_z_at(15, 9.0) == pytest.approx(6.0, abs=0.05) and mesh.top_z_at(15, 11.5) == pytest.approx(5.6, abs=0.1)
+    assert T.find_terraces(o.roofmap, fr) == []                                  # read as offered: nothing left to offer
+
+
+@pytest.mark.parametrize("truth, rm", [(gable, lopsided()), (hip_and_box, hip_mesh()), (two_levels, None)])
+def test_ordinary_roofs_get_no_terrace_offer(truth, rm):
+    rm = rm or RoofMap([Cell("R1", shapely.box(0, 0, 12, 12), (0, 0, 5.0), "R1"),
+                        Cell("R2", shapely.box(12, 0, 20, 12), (0, 0, 7.0), "R2")], 0.0)
+    assert T.find_terraces(rm, frame(truth)) == []
+
+
+def test_the_loop_offers_the_terraces_after_noise_and_keeps_them_done(tmp_path):
+    script = [act("fit_terraces"), act("dismiss", diagnosis="the terraces are right")]
+    outcome, steps, final = run(tmp_path, stairs, script, as_fitted(), terraces=True)
+    first = steps[0]
+    assert first["regime"] == "terraces" and first["action"]["action"] == "fit_terraces" and first["result"] == "kept"
+    assert "Terraces regime" in first["prompt"][0]["content"] and "- fit_terraces:" in first["prompt"][1]["content"]
+    labels = [label for label, _ in first["images"]]
+    assert any(label.startswith("The mesh now") for label in labels)
+    assert any(label.startswith("The terraced reading on offer") for label in labels)
+    assert final.top_z_at(15, 5.0) == pytest.approx(9.0, abs=0.05) and final.top_z_at(15, 9.0) == pytest.approx(6.0, abs=0.05)
+    assert not any(s["regime"] == "terraces" for s in steps[1:])                 # no second offer on the same place
+    assert not any(s["region"] and s["region"]["kind"] == "prism" and
+                   set(s["region"]["targets"]) & {"R2", "R3", "R5", "R8", "S1", "S2"} for s in steps[1:])
+
+
+def test_without_the_flag_the_regime_is_not_raised_and_a_dismissal_holds(tmp_path):
+    outcome, steps, _ = run(tmp_path, stairs, [act("dismiss", diagnosis="x")] * 12, as_fitted())
+    assert not any(s["regime"] == "terraces" for s in steps)
+    outcome, steps, _ = run(tmp_path / "2", stairs, [act("dismiss", diagnosis="one sloped roof")] * 12, as_fitted(), terraces=True)
+    assert [s["regime"] for s in steps].count("terraces") == 1 and steps[0]["result"] == "dismissed"
+
+
+def test_evidence_keeping_and_the_roof_type_rule_let_the_terraces_through(tmp_path):
+    outcome, steps, final = run(tmp_path, stairs, [], as_fitted(), llm=AcceptLLM(), terraces=True, keep_by="evidence",
+                                roof_type_structure=True)
+    assert steps[0]["action"]["action"] == "fit_terraces" and steps[0]["result"] == "kept"
+    assert steps[0]["keep_evidence"]["kept_by"] == "DSM fit"

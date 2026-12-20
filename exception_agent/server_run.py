@@ -185,7 +185,7 @@ def run(a: argparse.Namespace) -> Path:
                            refine_order=a.refine_order, refine_agent=a.refine_agent,
                            refine_guidance=a.refine_guidance, prism_pick=a.prism_pick,
                            keep_by=a.keep_by, picture_check=a.picture_check,
-                           roof_type_structure=a.roof_type_structure)
+                           roof_type_structure=a.roof_type_structure, terraces=a.terraces)
               if repair else Budget(steps, minutes))
     surfaces_settings = V.configure_from(a)
     from . import structure as S
@@ -194,6 +194,7 @@ def run(a: argparse.Namespace) -> Path:
     structure_settings["prism_pick"] = S.set_prism_pick(a.prism_pick)
     structure_settings["keep_by"], structure_settings["picture_check"] = a.keep_by, a.picture_check
     structure_settings["roof_type_structure"] = a.roof_type_structure
+    structure_settings["terraces"] = a.terraces
     info = {"started": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "cases": ids,
             "llm": a.llm, "model": a.model if a.llm == "openai" or online else a.llm,
             "base_url": a.base_url if a.llm in ("openai", "anthropic") else None,
@@ -298,6 +299,9 @@ def parser() -> argparse.ArgumentParser:
                         "sub-score or index); evidence = the GT-free scores only find defects and act as hard checks, "
                         "and an edit is kept only when the fit to the DSM improves or the LLM, shown the roof image "
                         "with the mesh before and after, finds the mesh after closer to the image")
+    p.add_argument("--terraces", action="store_true",
+                   help="terraces regime (after noise): faces the DSM reads as level treads with a sloped strip on the "
+                        "downhill edge are offered one re-cut along the building's directions (fit_terraces)")
     p.add_argument("--roof-type-structure", action="store_true",
                    help="apply the roof type rule (--roof-type) to move_line, split_surface, fit_prism and clean_noise "
                         "too: an edit that turns level roof pitched or pitched roof level is undone unless the DSM "

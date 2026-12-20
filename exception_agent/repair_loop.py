@@ -244,7 +244,15 @@ class RepairHarness(Harness):
             "whatever is said above: an edit of theirs that turns level roof pitched or pitched roof level is undone "
             "unless the DSM shows it clearly, by the same measure. A step between two level roofs shows in the DSM as "
             "a ramp; that does not make either of them pitched."
-            if budget.roof_type_structure and budget.roof_type in ("keep", "evidence") else "")
+            if budget.roof_type_structure and budget.roof_type in ("keep", "evidence") else "") + (
+            "\n\nTerraces regime (after noise): where the DSM reads as level treads with a sloped strip along the "
+            "downhill edge of a tread (a stepped building: each setback floor a terrace, ending in a short band of "
+            "sloped roofing above the wall down to the next), fit_terraces cuts the faces there again, one level "
+            "face per tread and one sloped face per strip, borders along the building's directions. The DSM shows "
+            "such a step as a short ramp, so a pitched plane through strip and tread fits it about as well as the "
+            "terrace does: the distance does not decide it, the roof image does. The roof type rule does not "
+            "apply to fit_terraces, and the faces it makes are not offered other roof kinds afterwards."
+            if budget.terraces else "")
         self.system = self._system()
 
     # --- one building --------------------------------------------------------
@@ -278,6 +286,8 @@ class RepairHarness(Harness):
         parts = self.budget.refine_order == "parts"
         extra = ({"structure": ["noise", "underfit", "parts", "lines"] if parts else ["noise", "underfit", "lines", "shape"],
                   "surfaces": ["surfaces"]}.get(self.budget.refine, []) if mode else [])
+        if self.budget.terraces and "noise" in extra:
+            extra.insert(extra.index("noise") + 1, "terraces")      # after noise, before the faces are split or fitted
         building = {**building, "surfaces_mode": mode, "refine_regimes": extra,
                     "refine_order": self.budget.refine_order if self.budget.refine == "structure" else None,
                     "parts_done": [], "noise_moved": []}
@@ -364,7 +374,7 @@ class RepairHarness(Harness):
                                              "title": region.title, "diagnosis": action["diagnosis"]}
                     if region.kind == "prism" and region.shape is not None:
                         building["parts_done"].append(region.shape)    # dismissed: this prism is done
-                    elif regime in ("surfaces", "underfit", "lines", "parts") and region.shape is not None:
+                    elif regime in ("surfaces", "underfit", "lines", "parts", "terraces") and region.shape is not None:
                         self._dismissed_places.append((step, region.shape, action["diagnosis"]))
                     digest.append(f"- step {step}: dismissed [{region.title}] as not a defect")
                     log["result"] = "dismissed"
@@ -435,7 +445,8 @@ class RepairHarness(Harness):
                     after_m = self._distance_after(candidate, building, judged["mask"])
                     log["structure"] = {k: v for k, v in judged.items() if k != "mask"} | {"after_m_built": after_m}
                     why_not = _structure_loss(report, after, regime) or _lost_pass(report, after) or (
-                        self._type_change(current, candidate, building) if self.budget.roof_type_structure else None) or S.why_not(
+                        self._type_change(current, candidate, building)
+                        if self.budget.roof_type_structure and kind != "fit_terraces" else None) or S.why_not(
                         judged["before_m"], after_m, "move_line_direction" if judged.get("how") == "direction" else
                         "clean_noise" if judged.get("how") == "noise" else kind,
                         judged.get("offered_m"))
@@ -460,7 +471,7 @@ class RepairHarness(Harness):
             counts[log["result"]] += 1
             digest.append(f"- step {step}: {label}" + (f" on [{region.title}]" if region else "")
                           + f" -> {verdict}; {change}")
-            if keep and region is not None and region.kind == "prism" and region.shape is not None:
+            if keep and region is not None and region.kind in ("prism", "terraces") and region.shape is not None:
                 building["parts_done"].append(region.shape)        # this prism is done: on to the next
             if keep and region is not None and region.regime == "noise" and (region.data or {}).get("offer") is not None:
                 building.setdefault("noise_moved", []).extend((region.data.get("used") or region.data["offer"]).pieces)
@@ -535,7 +546,7 @@ class RepairHarness(Harness):
             for r in regions:
                 if r.key in dismissed:
                     continue
-                if regime in ("surfaces", "underfit", "lines", "parts") and r.kind != "prism" and \
+                if regime in ("surfaces", "underfit", "lines", "parts", "terraces") and r.kind != "prism" and \
                         self._same_place(r, dismissed):
                     continue
                 if spent.get(r.key, 0) >= self.budget.max_tries_per_region:
@@ -627,7 +638,7 @@ class RepairHarness(Harness):
     @staticmethod
     def _dsm_closeup(building: dict, region: Region, path: Path) -> list[tuple[str, str]]:
         """For a surfaces region: the DSM around it at its native pixel size."""
-        if region.regime not in ("surfaces", "underfit", "lines", "parts", "noise") or region.bbox is None or \
+        if region.regime not in ("surfaces", "underfit", "lines", "parts", "noise", "terraces") or region.bbox is None or \
                 region.kind == "prism":
             return []
         lines = [np.asarray(line)[:, :2] for line in region.polylines] or RepairHarness._outline_of(region)
@@ -673,10 +684,10 @@ class RepairHarness(Harness):
         """split_surface / fit_prism: the roof map is edited and the solid made again from it."""
         kind, p = action["action"], action["params"]
         try:
-            if kind in ("split_surface", "move_line", "clean_noise"):
+            if kind in ("split_surface", "move_line", "clean_noise", "fit_terraces"):
                 offer = (region.data or {}).get("offer")
-                want = {"move_line": "line", "clean_noise": "noise"}.get(kind)
-                if offer is None or (offer.kind == want if want else offer.kind not in ("line", "noise")) is False:
+                want = {"move_line": "line", "clean_noise": "noise", "fit_terraces": "terrace"}.get(kind)
+                if offer is None or (offer.kind == want if want else offer.kind not in ("line", "noise", "terrace")) is False:
                     raise FixError(f"{kind} works on a region that offers it; this region does not")
                 if kind == "clean_noise" and (p or {}).get("faces"):
                     st = S.state_of(model, building)        # only the pieces the LLM picked
@@ -690,7 +701,8 @@ class RepairHarness(Harness):
                 rm = offer.roofmap
                 judged = {"before_m": offer.before_m, "offered_m": offer.after_m, "mask": offer.mask,
                           "kind": offer.kind, "how": offer.how}
-                notes = [("noise cleaned: " + "; ".join(offer.notes) if offer.kind == "noise" else
+                notes = [("terraces: " + "; ".join(offer.notes) if offer.kind == "terrace" else
+                          "noise cleaned: " + "; ".join(offer.notes) if offer.kind == "noise" else
                           f"{' and '.join(offer.names)}: the {offer.how} moved to the DSM's line" if offer.kind == "line" else
                           f"{offer.sid} split into {len(offer.pieces)} pieces as offered" if offer.kind == "split" else
                           f"{offer.sid} given to " + " and ".join(sorted({q['to'] for q in offer.pieces})))]
@@ -753,7 +765,8 @@ class RepairHarness(Harness):
         ev: dict = {"rule": "evidence", "picture_check": self.budget.picture_check, "kept_by": None}
         structure = kind in STRUCTURE_ACTIONS
         hard = _structure_loss(report, after, regime, index=False) or _lost_pass(report, after) or (
-            None if structure and not self.budget.roof_type_structure else self._type_change(current, candidate, building))
+            None if structure and (not self.budget.roof_type_structure or kind == "fit_terraces")
+            else self._type_change(current, candidate, building))
         if hard:
             ev["hard_check"] = hard
             return hard, ev
@@ -875,6 +888,8 @@ class RepairHarness(Harness):
     def _shape_views(model: SurfaceModel, building: dict, region: Region, path: Path) -> list[tuple[str, str]]:
         """For the shape region: the roof image of the whole building and a nadir view of the mesh
         in the same window, faces in colour with their ids."""
+        if region.kind == "terraces":
+            return RepairHarness._terrace_views(model, building, region, path)
         if region.regime != "shape" and region.kind != "prism":
             return []
         out = []
@@ -899,6 +914,33 @@ class RepairHarness(Harness):
         except Exception:
             pass
         out += RepairHarness._kind_views(model, building, region, path)
+        return out
+
+    @staticmethod
+    def _terrace_views(model: SurfaceModel, building: dict, region: Region, path: Path) -> list[tuple[str, str]]:
+        """For a terraces region: the roof image, the mesh now and the terraced reading on offer, from above in
+        one window, with the slope drawn (lines of equal height, a label per larger face)."""
+        out = []
+        try:
+            frame, rm, _ = S.state_of(model, building)
+            bbox, fp = region.bbox, frame.footprint
+            refs = building.get("refs") or {}
+            shot = path.with_name(path.stem.replace("_nadir", "_roof") + ".png")
+            if refs.get("roof_image") and image_closeup(Path(building.get("_queue_dir", ".")) / refs["roof_image"],
+                                                        refs["roof_image_frame"], bbox, shot, footprint=fp):
+                out.append(("Roof image of the place (north up, the cyan line is the building outline):", str(shot)))
+            how = (f"each roof face in its own colour, white lines of equal height every {CONTOUR_M:g} m across a "
+                   "pitched face and none on a level one, LEVEL or the pitch and the direction it rises toward on the "
+                   "larger faces")
+            for name, m, label in (("now", rm, "The mesh now, from above in the same window"),
+                                   ("offer", region.data["offer"].roofmap, "The terraced reading on offer, from above in the same window")):
+                cells = [(f"{k}", c.polygon, c.plane) for k, c in enumerate(m.cells)]
+                shot = path.with_name(path.stem.replace("_nadir", f"_terraces_{name}") + ".png")
+                if nadir_view(cells, bbox, shot, footprint=fp, contours_m=CONTOUR_M, labels=_pitch_labels(cells),
+                              colours={nm: _place_number(poly) for nm, poly, _ in cells}):
+                    out.append((f"{label} ({how}):", str(shot)))
+        except Exception:
+            pass
         return out
 
     @staticmethod

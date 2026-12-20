@@ -612,6 +612,48 @@ def localize_noise(model: SurfaceModel, building: dict, th: GateThresholds, fit:
     return sorted(out, key=lambda r: -r.severity)
 
 
+def localize_terraces(model: SurfaceModel, building: dict, th: GateThresholds, fit: FitParams) -> list[Region]:
+    """Faces the DSM shows as level treads with a sloped strip on the downhill edge (terraces.py): one
+    region per connected group of faces, offered one re-cut along the building's directions."""
+    from . import structure as S
+    out = []
+    for o in S.terraces_of(model, building):
+        names = [n for n in o.names if n in model.surfaces]
+        if not names:
+            continue
+        area = S._shapely().union_all([p["polygon"] for p in o.pieces])
+        x0, y0, x1, y1 = area.bounds
+        z = lambda p, x, y: p["plane"][0] * x + p["plane"][1] * y + p["plane"][2]
+        line3 = []
+        for p in o.pieces:
+            for q in S._pieces(p["polygon"]):
+                line3.append(np.array([[x, y, z(p, x, y)] for x, y in np.asarray(q.exterior.coords)[:, :2]]))
+        treads = [p for p in o.pieces if p["what"] == "tread"]
+        strips = [p for p in o.pieces if p["what"] == "strip"]
+        lines = [f"The DSM under {', '.join(names)} reads as terraces: level treads, and along the downhill edge of a "
+                 "tread a sloped strip that ends at a drop (the wall down to the next tread) or at the outline. The "
+                 "mesh has it otherwise: a pitched face laid through a strip and the tread behind it, a level face "
+                 "over a strip or over two treads, or one tread cut into several faces.",
+                 "Now: " + "; ".join(model.describe_surface(n) for n in names) + ".",
+                 f"Offered: these {len(names)} face(s) are cut again into {len(treads)} tread(s) and {len(strips)} "
+                 "strip(s), every border along the building's directions (magenta in the pictures):",
+                 *("- " + n for n in o.notes),
+                 f"Mean distance to the DSM over these faces {o.before_m:.2f} m, {o.after_m:.2f} m after. A plane laid "
+                 "through a strip and its tread can lie as close to the DSM as the level and the strip do, so the "
+                 "distance does not decide this; the drop below each strip and the level roof above it were measured.",
+                 "Look at the roof image: a terrace or roof deck (paving, planting, railings or parapets around it, "
+                 "equipment standing on it) with a band of sloped roofing along its outer edge is this. If the image "
+                 "shows one evenly sloped roof surface running from a ridge or a wall down to an eave, dismiss it."]
+        out.append(Region(
+            key=_key("terraces", (*area.representative_point().coords[0], 0.0)), regime="terraces", kind="terraces",
+            severity=o.severity, title=f"Terraces: {len(names)} face(s) the DSM reads as {len(treads)} level tread(s) "
+                                       f"with {len(strips)} sloped strip(s) ({', '.join(names)})",
+            lines=lines, targets=names, actions=["fit_terraces"],
+            faces=[f for n in names for f in model.surfaces[n].faces], labels=_surface_labels(model, names),
+            bbox=(x0 - 1, y0 - 1, x1 + 1, y1 + 1), shape=area, polylines=line3, data={"offer": o}))
+    return sorted(out, key=lambda r: -r.severity)
+
+
 def localize_underfit(model: SurfaceModel, building: dict, th: GateThresholds, fit: FitParams) -> list[Region]:
     """One region per roof face that the DSM shows to be two surfaces: two planes along one
     straight line (a fold or a step), or a narrow face where its neighbours meet (a rounded
@@ -918,7 +960,8 @@ def localize_shape(model: SurfaceModel, building: dict, th: GateThresholds, fit:
 LOCALIZERS = {"topology": localize_topology, "position": localize_position, "geometry": localize_geometry,
               "walls": localize_walls, "regularity": localize_regularity, "face budget": localize_faces,
               "surfaces": localize_surfaces, "underfit": localize_underfit, "lines": localize_lines,
-              "shape": localize_shape, "parts": localize_parts, "noise": localize_noise}
+              "shape": localize_shape, "parts": localize_parts, "noise": localize_noise,
+              "terraces": localize_terraces}
 
 
 def localize(regime: str, model: SurfaceModel, building: dict, th: GateThresholds = GateThresholds(),

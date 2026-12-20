@@ -285,8 +285,21 @@ for a queue). Per building:
    `--roof-type-structure`: the roof type rule (an edit that turns level roof pitched or pitched roof
    level is undone unless the DSM height error over that part at least halves) also holds for
    move_line, split_surface, fit_prism and clean_noise, which were free of it. On case07 a line move
-   re-planed a level terrace as an 18 deg face: the DSM distance fell (the DSM shows a step between two
-   level roofs as a ramp) and the hidden score lost 0.13.
+   re-planed a level terrace as an 18 deg face: the DSM distance fell (one plane laid over two treads
+   of a staircase lies closer than one level) and the hidden score lost 0.13.
+   `--terraces` (`terraces.py`): a regime after noise that reads the DSM under the roof as terraces,
+   level treads with a sloped strip along the downhill edge of a tread that ends at a drop or at the
+   outline. A strip is only read where a 5 x 5 cell plane rises 5 to 45 deg toward the tread, in a band
+   at least 0.75 m wide and 2 m long along one of the building's directions, with a riser of 0.4 m or
+   more (or the outline) below it and level roof at its top height above it. Faces the reading covers
+   for 70 % and contradicts on 4 m2 or 15 % (a pitched face through a strip and its tread, a level face
+   over a strip or over two treads), and faces that cut one tread into several, are offered as one
+   region; `fit_terraces` cuts them again into one level face per tread and one sloped face per strip,
+   borders along the building's directions, each tread at its DSM level and each strip on its DSM plane
+   meeting the tread at its top edge. The LLM sees the roof image, the mesh and the offered reading
+   from above with the slope drawn, and takes or dismisses it. The roof-type rule does not apply to
+   this action (it turns level roof pitched and pitched roof level on purpose, on the riser evidence).
+   All numbers are a first choice and not yet tuned on real roofs.
    (4) What other sub-scores still fail (geometry, position).
    (5) Shape consistency: one region for the whole roof, with the roof image and a nadir view of the
    mesh in the same window (each face in its own colour with its id). The LLM names the faces that
