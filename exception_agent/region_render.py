@@ -593,13 +593,14 @@ _FACE_COLOURS = [(66, 133, 244), (234, 67, 53), (251, 188, 5), (52, 168, 83), (1
 
 
 def nadir_view(cells, bbox, path: Path, size: int = 448, margin_m: float = 2.0, footprint=None,
-               labels: dict | None = None, contours_m: float | None = None) -> bool:
+               labels: dict | None = None, contours_m: float | None = None, colours: dict | None = None) -> bool:
     """Write a view of the mesh roof straight from above, in the same window as `image_closeup`
     and `dsm_closeup`: each roof face (`cells`: [(name, shapely polygon, plane a, b, c)]) in its own
     colour, shaded by its slope with the light from the north-west, borders between faces dark,
     the building outline cyan, `labels` (text -> x, y) at their points. With `contours_m`, lines of
     equal roof height every that many metres, white, inside each face: a level face has none, a
-    pitched face has parallel ones across its slope, closer the steeper. False when nothing is seen."""
+    pitched face has parallel ones across its slope, closer the steeper. `colours` (name -> number) sets a
+    face's colour instead of its place in the list. False when nothing is seen."""
     import shapely
     xa, ya, xb, yb = (float(c) for c in bbox)
     half = max(xb - xa, yb - ya) / 2 + margin_m
@@ -625,7 +626,7 @@ def nadir_view(cells, bbox, path: Path, size: int = 448, margin_m: float = 2.0, 
         n = np.array([-a, -b, 1.0])
         n /= np.linalg.norm(n)
         shade = 0.55 + 0.45 * float(np.clip(n @ light, 0, 1))
-        col = np.array(_FACE_COLOURS[names.index(name) % len(_FACE_COLOURS)], float)
+        col = np.array(_FACE_COLOURS[(colours[name] if colours and name in colours else names.index(name)) % len(_FACE_COLOURS)], float)
         img[m] = np.clip(col * shade + (1 - shade) * 40, 0, 255)
         if contours_m and math.hypot(a, b) > 1e-3:
             band = np.floor((a * WX + b * WY + plane[2]) / contours_m)

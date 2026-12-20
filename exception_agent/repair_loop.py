@@ -129,19 +129,26 @@ def _keep_rules(picture_check: str = "tie") -> str:
 CONTOUR_M = 0.5         # the roof-image check: lines of equal height on the mesh views
 
 
+def _place_number(poly) -> int:
+    """A number from where a face lies (its centre, to half a metre): the same before and after an edit
+    for every face the edit left alone."""
+    q = poly.centroid
+    return (int(round(q.x * 2)) * 73856093 ^ int(round(q.y * 2)) * 19349663) & 0x7fffffff
+
+
 def _pitch_labels(cells, min_m2: float = 6.0) -> dict:
-    """For the roof-image check: "level" or "18 deg up S" (pitch, and the compass direction the face rises
-    toward) at each larger face."""
+    """For the roof-image check: "level" or "18deg S" (pitch, and the compass direction the face rises
+    toward) at each larger face that is somewhere 2 m wide."""
     out = {}
     for _, poly, (a, b, _) in cells:
-        if poly.area < min_m2:
+        if poly.area < min_m2 or poly.buffer(-1.0).is_empty:
             continue
         pitch = math.degrees(math.atan(math.hypot(a, b)))
         if pitch < 2.0:
             text = "level"
         else:
             az = math.degrees(math.atan2(a, b)) % 360          # the uphill direction, clockwise from north
-            text = f"{pitch:.0f} deg up {('N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW')[int((az + 22.5) // 45) % 8]}"
+            text = f"{pitch:.0f}deg {('N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW')[int((az + 22.5) // 45) % 8]}"
         q = poly.representative_point()
         while text in out:
             text += " "
@@ -160,8 +167,8 @@ VERDICT_SYSTEM = (
     "borders between faces dark. The slope of a face is drawn: white lines of equal height every "
     f"{CONTOUR_M:g} m run across a pitched face (closer together the steeper it is) and a level face has none; "
     "larger faces carry a label, LEVEL or the pitch in degrees with the compass direction the face rises "
-    "toward (18 DEG UP S). The two versions differ in one place, which the text names; the colours of the "
-    "faces mean nothing.\n"
+    "toward (18DEG S = pitched 18 degrees, rising toward the south). The two versions differ in one place, "
+    "which the text names; the colours of the faces mean nothing.\n"
     "Say which version agrees better with the real roof as the image shows it there: where ridges, valleys, hips, "
     "steps and eaves run, which parts are level and which slope (a terrace, a deck with equipment or planting, "
     "a parapet around it are level roof; sheet roofing running down to an eave is pitched), what belongs to one "
@@ -811,12 +818,12 @@ class RepairHarness(Harness):
             views = {}
             for name, m in (("A", rm_after if after_is_a else rm), ("B", rm if after_is_a else rm_after)):
                 path = bdir / f"step_{step:02d}_keep_{name}.png"
-                # Colours by place, not by name (an edit renames faces), and the slope drawn: an edit that
-                # turns a level face pitched moves no border, and must still show.
-                cells = sorted(((c.source or c.id, c.polygon, c.plane) for c in m.cells),
-                               key=lambda c: (round(c[1].centroid.x, 1), round(c[1].centroid.y, 1)))
-                if not nadir_view([(str(k), poly, plane) for k, (_, poly, plane) in enumerate(cells)], bbox, path,
-                                  footprint=fp, contours_m=CONTOUR_M, labels=_pitch_labels(cells)):
+                # Colours by place, not by name or order (an edit renames faces and changes their count: a face
+                # the edit left alone keeps its colour), and the slope drawn: an edit that turns a level face
+                # pitched moves no border, and must still show.
+                cells = [(f"{k}", c.polygon, c.plane) for k, c in enumerate(m.cells)]
+                if not nadir_view(cells, bbox, path, footprint=fp, contours_m=CONTOUR_M, labels=_pitch_labels(cells),
+                                  colours={name: _place_number(poly) for name, poly, _ in cells}):
                     out["error"] = "the mesh could not be drawn from above"
                     return out
                 views[name] = str(path)

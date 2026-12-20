@@ -122,9 +122,12 @@ def test_the_mesh_views_of_the_check_show_a_level_face_turned_pitched(tmp_path):
     for name, plane in (("level", (0.0, 0.0, 13.4)), ("pitched", (0.0, -math.tan(math.radians(18)), 16.0))):
         cells = [("R2", shapely.box(0, 0, 20, 6), plane), ("R6", shapely.box(0, 6, 20, 12), (0.0, 0.0, 12.9))]
         labels = R._pitch_labels(cells)
-        assert sorted(t.strip() for t in labels) == (["level", "level"] if name == "level" else ["18 deg up S", "level"])
+        assert sorted(t.strip() for t in labels) == (["level", "level"] if name == "level" else ["18deg S", "level"])
         path = tmp_path / f"{name}.png"
         assert nadir_view([(str(k), p, pl) for k, (_, p, pl) in enumerate(cells)], (0, 0, 20, 12), path,
                           footprint=shapely.box(0, 0, 20, 12), contours_m=R.CONTOUR_M)        # no labels: the lines alone
         views.append(path.read_bytes())
     assert views[0] != views[1] and len(views[1]) > len(views[0])
+    a, b = shapely.box(0, 0, 20, 6), shapely.box(0, 6, 20, 12)
+    assert R._place_number(a) == R._place_number(shapely.box(0, 0, 20, 6)) != R._place_number(b)
+    assert not R._pitch_labels([("thin", shapely.box(0, 0, 20, 1.5), (0.0, 0.0, 5.0))])
