@@ -99,3 +99,44 @@ def test_evidence_keeping_and_the_roof_type_rule_let_the_terraces_through(tmp_pa
                                 roof_type_structure=True)
     assert steps[0]["action"]["action"] == "fit_terraces" and steps[0]["result"] == "kept"
     assert steps[0]["keep_evidence"]["kept_by"] == "DSM fit"
+
+
+def cluttered_stairs(x, y):
+    """The stairs with roof equipment all over the upper tread: no 1.25 m window there is level."""
+    ripple = 0.22 * np.sin(2 * np.pi * x / 3.0) * np.sin(2 * np.pi * (y - 4) / 2.5)
+    return stairs(x, y) + np.where((y >= 4) & (y < 6.5) & inside(x, y), ripple, 0.0)
+
+
+def test_a_cluttered_tread_is_found_by_its_height_above_the_strip():
+    g = S.Grid(frame(cluttered_stairs), as_fitted())
+    rd = T.Reading(g)
+    there = (rd.Yr > 4) & (rd.Yr < 6.5) & rd.inside
+    assert rd.level[there].mean() < 0.3                                          # few windows there are level
+    upper = max(rd.strips, key=lambda s: s["hi"])
+    assert rd.levels[upper["tread"]] == pytest.approx(9.0, abs=0.15)
+    assert (rd.tread[there] == upper["tread"]).mean() > 0.9                       # the whole tread all the same
+    o, = T.find_terraces(as_fitted(), frame(cluttered_stairs))
+    assert o.names == ["R2", "R3", "R5", "R8"]
+
+
+def low_gable_on_a_block(x, y):
+    """A low gable (8.5 deg, ridge at y = 5) whose south slope ends at a wall down to a flat roof at 4 m."""
+    return np.where(inside(x, y), np.where(y < 9, 8.0 - 0.15 * np.abs(y - 5), 4.0), 0.0)
+
+
+def test_a_low_gable_above_a_wall_is_not_a_strip_with_a_tread():
+    rm = RoofMap([Cell("R1", shapely.box(0, 0, 20, 5), (0.0, 0.15, 7.25), "R1"),
+                  Cell("R2", shapely.box(0, 5, 20, 9), (0.0, -0.15, 8.75), "R2"),
+                  Cell("R3", shapely.box(0, 9, 20, 12), (0, 0, 4.0), "R3")], 0.0)
+    fr = frame(low_gable_on_a_block)
+    rd = T.Reading(S.Grid(fr, rm))
+    assert rd.strips == []                # past the ridge the roof stands near the slope's top, but it is not level
+    assert T.find_terraces(rm, fr) == []
+
+
+def test_an_edge_that_falls_off_the_other_way_is_not_a_strip():
+    def edged(x, y):                      # the stairs, and the upper tread's west end falling 0.6 m to the outline
+        z = stairs(x, y)
+        return np.where((x < 2) & (y >= 4) & (y < 6.5) & inside(x, y), z - 0.3 * (2 - x), z)
+    rd = T.Reading(S.Grid(frame(edged), as_fitted()))
+    assert len(rd.strips) == 2 and {s["name"] for s in rd.strips} == {rd.strips[0]["name"]}

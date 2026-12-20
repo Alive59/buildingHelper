@@ -790,7 +790,10 @@ class RepairHarness(Harness):
             return "the fit to the inputs gets worse: " + "; ".join(worse), ev
         better = [name for name, (was, now, unit) in fits.items() if now <= was - eps[unit]]
         ev["fit_improves"], ev["defect_repaired"] = bool(better), repaired
-        measured = bool(better) or repaired
+        # fit_terraces rests on what the reading measured (the drop below each strip, the level roof above it);
+        # a plane through strip and tread can lie as close to the DSM, so no fall of the distance is asked of it.
+        terrace = kind == "fit_terraces"
+        measured = bool(better) or repaired or terrace
         # 2. The roof image, judged by the LLM without the numbers.
         ask = self.budget.picture_check == "always" or not measured
         verdict = None
@@ -801,7 +804,7 @@ class RepairHarness(Harness):
             return ("the roof image agrees better with the mesh before the edit: "
                     + str(ev["picture"].get("reason") or "")[:300]), ev
         if measured:
-            ev["kept_by"] = "defect repaired" if repaired and not better else "DSM fit"
+            ev["kept_by"] = ("DSM fit" if better else "defect repaired" if repaired else "riser and level roof in the DSM")
             return None, ev
         if verdict == "after_closer":
             ev["kept_by"] = "roof image"

@@ -291,14 +291,20 @@ for a queue). Per building:
    level treads with a sloped strip along the downhill edge of a tread that ends at a drop or at the
    outline. A strip is only read where a 5 x 5 cell plane rises 5 to 45 deg toward the tread, in a band
    at least 0.75 m wide and 2 m long along one of the building's directions, with a riser of 0.4 m or
-   more (or the outline) below it and level roof at its top height above it. Faces the reading covers
+   more (or the outline) below it and roof at its top height above it that does not fall away (past a
+   ridge it does). A band with only the outline below it counts only when it rises the way the bands
+   with a drop below them rise. A tread no window classes as level (roof equipment, small steps) is
+   taken from the connected roof at the height of the strip's top; treads never grow over evenly sloped
+   roof. Faces the reading covers
    for 70 % and contradicts on 4 m2 or 15 % (a pitched face through a strip and its tread, a level face
    over a strip or over two treads), and faces that cut one tread into several, are offered as one
    region; `fit_terraces` cuts them again into one level face per tread and one sloped face per strip,
    borders along the building's directions, each tread at its DSM level and each strip on its DSM plane
    meeting the tread at its top edge. The LLM sees the roof image, the mesh and the offered reading
    from above with the slope drawn, and takes or dismisses it. The roof-type rule does not apply to
-   this action (it turns level roof pitched and pitched roof level on purpose, on the riser evidence).
+   this action (it turns level roof pitched and pitched roof level on purpose, on the riser evidence),
+   and with `--keep-by evidence` it is kept unless the DSM distance gets worse by more than 0.05 m (a
+   plane through strip and tread lies as close to the DSM as the two do, so no gain is asked).
    All numbers are a first choice and not yet tuned on real roofs.
    (4) What other sub-scores still fail (geometry, position).
    (5) Shape consistency: one region for the whole roof, with the roof image and a nadir view of the

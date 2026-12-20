@@ -37,8 +37,9 @@ STRIP_WIDTH_M = 0.75        # a strip is at least this wide ...
 STRIP_LENGTH_M = 2.0        # ... and this long
 RISER_M = 0.4               # the DSM drops this much just below a strip (or the outline is there)
 TOP_M = 0.3                 # the level roof above a strip stands within this of the strip's top
+BEYOND_M = 3.0              # ... and does not fall away from it as far as this (or to the next wall)
 SIDE_SHARE = 0.6            # share of the cells beside a strip that must show the riser / the level roof
-TREAD_M2 = 4.0              # a tread is at least this large
+TREAD_M2 = 2.0              # a tread is at least this large
 TREAD_STEP_M = 0.12         # neighbouring level cells closer than this in height are one tread
 TREAD_SAME_M = 0.2          # treads that touch and differ less than this are one
 TREAD_SPREAD_M = 0.2        # nine in ten of a tread's cells lie this close to its level
@@ -53,6 +54,7 @@ PITCHED_DEG = 3.0           # a mesh face steeper than this is pitched
 OFF_LEVEL_M = 0.3           # a level mesh face this far from the tread's level is on another tread
 RIM_M = 0.3                 # a rim of a label inside a neighbouring face, narrower than this, follows that face's border
 RIM_M2 = 0.25               # ... when it is at least this large (a smaller one is the tip where two borders cross)
+FOLD_CELLS = 3              # the top edge of a strip is made straight where it strays at most this many cells
 ISLAND_M2 = 1.0             # a piece of a tread or strip smaller than this goes to what surrounds it
 
 
@@ -73,7 +75,7 @@ def _plane_windows(Z: np.ndarray):
     A[..., 1, 0], A[..., 1, 1], A[..., 1, 2] = A[..., 0, 1], S(j * j), S(j)
     A[..., 2, 0], A[..., 2, 1], A[..., 2, 2] = A[..., 0, 2], A[..., 1, 2], n
     b = np.stack([(z * i).sum(axis=2), (z * j).sum(axis=2), z.sum(axis=2)], axis=-1)
-    enough = (n >= 15) & np.isfinite(Z)
+    enough = (n >= int(round(0.6 * WINDOW * WINDOW))) & np.isfinite(Z)
     A[~enough] = np.eye(3)
     with np.errstate(all="ignore"):
         det = np.linalg.det(A)
@@ -192,6 +194,8 @@ class Reading:
         self.strips: list[dict] = []
         ang = np.degrees(np.arctan2(gv, gu))                             # direction of rise in the raster, 0 = +columns
         w_min, l_min = int(round(STRIP_WIDTH_M / C)), int(round(STRIP_LENGTH_M / C))
+        bands = []
+        self.band = np.zeros(self.Z.shape, bool)                         # evenly sloped roof: no tread grows over it
         for name, deg, (di, dj) in (("+u", 0.0, (0, 1)), ("+v", 90.0, (1, 0)), ("-u", 180.0, (0, -1)), ("-v", -90.0, (-1, 0))):
             off = np.abs((ang - deg + 180.0) % 360.0 - 180.0)
             lab, count = ndimage.label(sloped & (off <= SLOPE_DIR_DEG))
@@ -202,36 +206,59 @@ class Reading:
                 along = (np.ptp(jj) if di else np.ptp(ii)) + 1
                 if across < w_min or along < l_min or m.sum() < w_min * l_min:
                     continue
-                z = self.Z[m]
-                lo, hi = float(np.percentile(z, 5)), float(np.percentile(z, 95))
-                # past the cells a riser or a fold spoils (their windows straddle it)
-                below, above = _shifted(m, -di, -dj, 3, 6), _shifted(m, di, dj, 2, 5)
-                zb = self.Z[below]
-                if not below.any() or not above.any():
-                    continue
-                gone = float(np.isnan(zb).mean())
-                with np.errstate(invalid="ignore"):
-                    drop = float((zb[np.isfinite(zb)] <= lo - RISER_M).mean()) if np.isfinite(zb).any() else 0.0
-                if gone + (1 - gone) * drop < SIDE_SHARE:
-                    continue                                             # no riser and no outline below it
-                treads = self.tread[above]
-                treads = treads[treads >= 0]
-                if len(treads) < SIDE_SHARE * above.sum():
-                    continue                                             # no level roof above it
-                t = int(np.bincount(treads).argmax())
-                if abs(self.levels[t] - hi) > TOP_M or (treads == t).sum() < SIDE_SHARE * above.sum():
-                    continue
-                self.strip[m] = len(self.strips)
-                rise = float(np.median((gv if di else gu)[m] * (di + dj)))
-                self.strips.append({"dir": (di, dj), "name": name, "tread": t, "lo": lo, "hi": hi,
-                                    "slope": rise, "width": across * C, "length": along * C,
-                                    "riser": None if gone >= SIDE_SHARE else float(lo - np.nanmedian(zb)),
-                                    "outline": gone >= SIDE_SHARE})
+                bands.append((name, di, dj, m, across, along))
+                self.band |= m
+        for name, di, dj, m, across, along in bands:
+            z = self.Z[m]
+            lo, hi = float(np.percentile(z, 5)), float(np.percentile(z, 95))
+            # past the cells a riser or a fold spoils (their windows straddle it)
+            h = WINDOW // 2
+            below, above = _shifted(m, -di, -dj, h + 1, h + 4), _shifted(m, di, dj, h, h + 3)
+            zb = self.Z[below]
+            if not below.any() or not above.any():
+                continue
+            gone = float(np.isnan(zb).mean())
+            with np.errstate(invalid="ignore"):
+                drop = float((zb[np.isfinite(zb)] <= lo - RISER_M).mean()) if np.isfinite(zb).any() else 0.0
+            if gone + (1 - gone) * drop < SIDE_SHARE:
+                continue                                             # no riser and no outline below it
+            with np.errstate(invalid="ignore"):
+                near = above & (np.abs(self.Z - hi) <= TOP_M)
+            if near.sum() < SIDE_SHARE * above.sum():
+                continue                                             # the roof above it does not stand at its top
+            if not self._level_beyond(m, di, dj, hi):
+                continue                                             # ... or falls away from it: a ridge, not a tread
+            treads = self.tread[near]
+            treads = treads[treads >= 0]
+            t = int(np.bincount(treads).argmax()) if len(treads) else -1
+            if t < 0 or abs(self.levels[t] - hi) > TOP_M:
+                # no tread was classed there (roof equipment, small steps): the roof at that height is one
+                # when it is level as a whole
+                t = self._tread_by_height(near)
+                if t is None:
+                    continue                                         # what stands above it is not level roof
+            self.strip[m] = len(self.strips)
+            rise = float(np.median((gv if di else gu)[m] * (di + dj)))
+            self.strips.append({"dir": (di, dj), "name": name, "tread": t, "lo": lo, "hi": hi,
+                                "slope": rise, "width": across * C, "length": along * C,
+                                "riser": None if gone >= SIDE_SHARE else float(lo - np.nanmedian(zb)),
+                                "outline": gone >= SIDE_SHARE})
+
+        # A band with only the outline below it shows no drop: it is a strip only when it rises the way the
+        # bands with a drop below them rise (the stairs go down one way; an edge that falls off is not a strip).
+        seen = {s["dir"] for s in self.strips if not s["outline"]}
+        keep = [k for k, s in enumerate(self.strips) if not s["outline"] or s["dir"] in seen]
+        if len(keep) < len(self.strips):
+            new = -np.ones(len(self.strips) + 1, int)
+            new[keep] = np.arange(len(keep))
+            self.strip = new[self.strip]
+            self.strips = [self.strips[k] for k in keep]
 
         # Grow both over the cells a window could not class (beside a riser or a fold, under roof equipment):
         # a strip takes neighbours that lie on its plane, a tread takes neighbours near its level.
         ri, rj = np.meshgrid(np.arange(self.nv) * C, np.arange(self.nu) * C, indexing="ij")
         free = lambda: np.isfinite(self.Z) & (self.tread < 0) & (self.strip < 0)
+        open_ = lambda: free() & ~self.band
         for k, sdef in enumerate(self.strips):
             di, dj = sdef["dir"]
             t = (ri if di else rj) * (di + dj)
@@ -251,12 +278,93 @@ class Reading:
             grew = False
             for t, lv in enumerate(self.levels):
                 with np.errstate(invalid="ignore"):
-                    add = ndimage.binary_dilation(self.tread == t) & free() & (np.abs(self.Z - lv) <= GROW_TREAD_M)
+                    add = ndimage.binary_dilation(self.tread == t) & open_() & (np.abs(self.Z - lv) <= GROW_TREAD_M)
                 if add.any():
                     self.tread[add] = t
                     grew = True
             if not grew:
                 break
+
+        # treads at one level that growth brought together are one tread
+        n_t = len(self.levels)
+        parent2 = list(range(n_t))
+
+        def root2(k):
+            while parent2[k] != k:
+                k = parent2[k]
+            return k
+        beside = [ndimage.binary_dilation(self.tread == k) for k in range(n_t)]
+        for a_k in range(n_t):
+            for b_k in range(a_k + 1, n_t):
+                if abs(self.levels[a_k] - self.levels[b_k]) < TREAD_SAME_M and (beside[a_k] & beside[b_k]).any():
+                    parent2[root2(b_k)] = root2(a_k)
+        roots = sorted({root2(k) for k in range(n_t)})
+        if len(roots) < n_t:
+            new = np.array([roots.index(root2(k)) for k in range(n_t)] + [-1])
+            self.tread = new[self.tread]
+            self.levels = [float(np.median(self.Z[self.tread == t])) for t in range(len(roots))]
+            for sdef in self.strips:
+                sdef["tread"] = int(new[sdef["tread"]])
+
+        # The fold between a strip and its tread is one straight line: the strip's top edge at its median place.
+        for k, sdef in enumerate(self.strips):
+            di, dj = sdef["dir"]
+            sg, turn = di + dj, (lambda a: a) if di else (lambda a: a.T)
+            St, Tr, Zt = turn(self.strip), turn(self.tread), turn(self.Z)          # views: the rise runs along the rows
+            M = St == k
+            cols = np.nonzero(M.any(axis=0))[0]
+            if not len(cols):
+                continue
+            idx = np.arange(M.shape[0]) * sg
+            tops = np.array([idx[M[:, c]].max() for c in cols])
+            top = int(np.median(tops))
+            for c, tc in zip(cols, tops):
+                if tc == top or abs(tc - top) > FOLD_CELLS:
+                    continue
+                if tc > top:
+                    rows = np.nonzero(M[:, c] & (idx > top))[0]
+                    St[rows, c], Tr[rows, c] = -1, sdef["tread"]
+                else:
+                    rows = np.nonzero((idx > tc) & (idx <= top) & np.isfinite(Zt[:, c]) & (St[:, c] < 0) &
+                                      ((Tr[:, c] == sdef["tread"]) | (Tr[:, c] < 0)))[0]
+                    St[rows, c] = k
+
+    def _level_beyond(self, m: np.ndarray, di: int, dj: int, hi: float) -> bool:
+        """Past the top of band `m` the roof does not fall away: the medians of the rows of cells beyond it, out
+        to BEYOND_M or to the next wall, do not fall steeper than LEVEL_DEG (past a ridge they do)."""
+        ds, zs, before = [], [], _shifted(m, di, dj, 1, 1)
+        for k in range(max(WINDOW // 2, 2), int(round(BEYOND_M / self.C)) + 1):
+            row = _shifted(m, di, dj, k, k) & ~before
+            before |= row
+            z = self.Z[row]
+            if not row.any() or np.isfinite(z).mean() < 0.5:
+                break
+            med = float(np.nanmedian(z))
+            if abs(med - hi) > max(RISER_M, TOP_M):
+                break                                                     # the next wall
+            ds.append(k * self.C)
+            zs.append(med)
+        if len(ds) < 3:
+            return False
+        pairs = [(zs[b] - zs[a]) / (ds[b] - ds[a]) for a in range(len(ds)) for b in range(a + 1, len(ds))]
+        return float(np.median(pairs)) > -math.tan(math.radians(LEVEL_DEG))     # the median slope: equipment does not tip it
+
+    def _tread_by_height(self, seed: np.ndarray):
+        """A tread no window classed (roof equipment, small steps), found from the cells `seed` above a band:
+        the connected roof within GROW_TREAD_M of their height that is not evenly sloped, if it is large enough.
+        Its number, or None."""
+        from scipy import ndimage
+        lv = float(np.median(self.Z[seed]))
+        with np.errstate(invalid="ignore"):
+            cand = np.isfinite(self.Z) & (self.tread < 0) & (self.strip < 0) & ~self.band & (np.abs(self.Z - lv) <= GROW_TREAD_M)
+        lab, _ = ndimage.label(cand)
+        ids = np.unique(lab[seed & cand])
+        m = np.isin(lab, ids[ids > 0])
+        if m.sum() * self.C ** 2 < TREAD_M2:
+            return None
+        self.levels.append(float(np.median(self.Z[m])))
+        self.tread[m] = len(self.levels) - 1
+        return len(self.levels) - 1
 
     # --- against the mesh ------------------------------------------------------------------------
 
