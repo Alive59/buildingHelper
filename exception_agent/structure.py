@@ -1527,9 +1527,9 @@ def joined_groups(g: "Grid") -> list[list[str]]:
             memo[key] = _terraced_cost(g, [groups[k] for k in sorted(ks)])
         return memo[key]
 
-    def apart(ks):                      # too few cells to fit: nothing to lose or gain there
+    def apart(ks):
         c = cost(ks)
-        return 0.0 if c is None else min(c)
+        return None if c is None else min(c)
     sets = [[k] for k in range(len(groups))]
     while len(sets) > 1:
         best = None
@@ -1538,10 +1538,11 @@ def joined_groups(g: "Grid") -> list[list[str]]:
                 B = sets[j]
                 if not any((a, b) in how for ka in A for kb in B for a in groups[ka] for b in groups[kb]):
                     continue
-                both = cost(A + B)
-                if both is None:
-                    continue
-                gain = apart(A) + apart(B) - both[0]
+                both, a, b = cost(A + B), apart(A), apart(B)
+                if both is None or a is None or b is None:
+                    continue            # a prism with too few cells to fit has nothing to compare (on case02 two
+                                        # such prisms of 4 m2 were joined because apart they cost nothing)
+                gain = a + b - both[0]
                 if gain > 0 and (best is None or gain > best[0]):
                     best = (gain, i, j)
         if best is None:
