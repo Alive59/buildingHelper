@@ -682,6 +682,177 @@ def fit_dome(c: Ctx):
     return Env(planes), {"radius_m": R, "crown_height": cz + R}
 
 
+# --- terraces ----------------------------------------------------------------------------------
+# Not in the PLATEAU code list (there every terrace is a flat roof of its own): setback floors, each a
+# level roof that may end in a short sloped strip above the wall down to the next (LIAO 2026-12-21:
+# terraces come through the prism matching, as kinds fitted to the DSM and ranked with the others).
+
+def fit_terrace(c: Ctx):
+    """A level roof with a sloped strip along one edge: the level, the fold's place and the strip's
+    pitch are fitted (the fold is where the strip's plane meets the level)."""
+    best = None
+    span = c.u1 - c.u0
+    for k in np.linspace(c.u0 + 0.05 * span, c.u1 - 0.05 * span, 37):
+        d = c.u - k
+        for side in (-1.0, 1.0):                # the strip lies on the low-u or the high-u side of the fold
+            strip = side * d > 0
+            if strip.sum() < 6 or (~strip).sum() < 6:
+                continue
+            h = float(np.median(c.z[~strip]))
+            A = float(((c.z[strip] - h) * d[strip]).sum() / max(float((d[strip] ** 2).sum()), 1e-9))
+            if side * A >= 0:
+                continue                        # the strip must fall away from the level
+            er = float(np.abs(c.z - np.minimum(h, h + A * d)).mean())
+            if best is None or er < best[0]:
+                best = (er, h, A, k, side)
+    if best is None:
+        return None
+    _, h, A, k, side = best
+    width = (k - c.u0) if side < 0 else (c.u1 - k)
+    return Env([Plane(0, 0, h), c.plane(A, 0, h - A * k)], lower=True), {
+        "level": h, "pitch": _deg(abs(A)), "strip_width_m": float(width)}
+
+
+_STEP_BIN_M = 0.25      # the profile across the steps is read in bins of one DSM cell
+_STEP_MIN_BINS = 2      # a tread, a strip: at least two bins of the profile each
+_STEP_MAX_BINS = 80     # a long roof is read in wider bins, at most this many
+_STEP_MEMO: dict = {}
+
+
+def _step_costs(u, z, w, step):
+    """For a profile (bin places u, heights z, weights w): the squared error of every run of bins [i, j)
+    as one level, and as one level with a strip on its low-u side (best fold), with the fitted numbers."""
+    B = len(u)
+    pre = lambda a: np.concatenate([[0.0], np.cumsum(a)])
+    W, Sz, Szz, Su, Suu, Suz = pre(w), pre(w * z), pre(w * z * z), pre(w * u), pre(w * u * u), pre(w * u * z)
+    run = lambda P: P[None, :] - P[:, None]                 # [a, b] = sum over bins a .. b-1
+    Wr, Szr, Szzr, Sur, Suur, Suzr = run(W), run(Sz), run(Szz), run(Su), run(Suu), run(Suz)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        mean = np.where(Wr > 0, Szr / Wr, np.nan)
+        flat = np.where(Wr > 0, Szzr - Szr ** 2 / Wr, np.inf)
+        idx = np.arange(B + 1)
+        ok = (idx[None, :] - idx[:, None]) >= _STEP_MIN_BINS
+        flat = np.where(ok, np.maximum(flat, 0.0), np.inf)
+        # [i, f, j]: strip over bins i .. f-1 through (edge f, h), tread over f .. j-1 at h = mean[f, j]
+        edge = np.concatenate([u - step / 2, [u[-1] + step / 2]]) if B else np.zeros(1)
+        h = mean[None, :, :]
+        uf = edge[None, :, None]
+        num = Suzr[:, :, None] - uf * Szr[:, :, None] - h * Sur[:, :, None] + h * uf * Wr[:, :, None]
+        den = Suur[:, :, None] - 2 * uf * Sur[:, :, None] + uf ** 2 * Wr[:, :, None]
+        A = np.where(den > 1e-9, num / den, 0.0)
+        A = np.maximum(A, 0.0)                              # the strip falls toward low u
+        sse = (Szzr[:, :, None] - 2 * h * Szr[:, :, None] + h ** 2 * Wr[:, :, None]) - 2 * A * num + A ** 2 * den
+        total = np.maximum(sse, 0.0) + flat[None, :, :]
+        good = ok[:, :, None] & ok[None, :, :] & (A > 0) & np.isfinite(total)
+        total = np.where(good, total, np.inf)
+    fold = total.argmin(axis=1)                             # [i, j] -> best f
+    ii, jj = np.meshgrid(idx, idx, indexing="ij")
+    terr = total[ii, fold, jj]
+    return flat, mean, terr, fold, A[ii, fold, jj], edge
+
+
+def _stairs(c: Ctx, flip: bool):
+    """Candidates [(levels, risers, strips)] for 2 to 4 steps rising along u (falling when `flip`)."""
+    key = (len(c.z), float(c.z.sum()), float(c.u.sum()), flip)
+    if key in _STEP_MEMO:
+        return _STEP_MEMO[key]
+    t = -c.u if flip else c.u
+    t0 = float(t.min())
+    step = max(_STEP_BIN_M, (float(t.max()) - t0) / _STEP_MAX_BINS)
+    b = np.floor((t - t0) / step).astype(int)
+    B = int(b.max()) + 1
+    out = []
+    if B >= 2 * _STEP_MIN_BINS:
+        w = np.bincount(b, minlength=B).astype(float)
+        order = np.argsort(b, kind="stable")
+        zb = np.zeros(B)
+        starts = np.concatenate([[0], np.cumsum(w.astype(int))])
+        zs = c.z[order]
+        for k in range(B):
+            if w[k]:
+                zb[k] = float(np.median(zs[starts[k]:starts[k + 1]]))
+        ub = t0 + (np.arange(B) + 0.5) * step
+        flat, mean, terr, fold, slope, edge = _step_costs(ub, zb, w, step)
+        for with_strips in (False, True):
+            cost = terr if with_strips else flat
+            best = [np.full(B + 1, np.inf)]
+            best[0][0] = 0.0
+            back = [None]
+            for n in range(1, 5):
+                tot = best[-1][:, None] + cost                  # [i, j]
+                best.append(tot.min(axis=0))
+                back.append(tot.argmin(axis=0))
+                if n < 2 or not np.isfinite(best[n][B]):
+                    continue
+                cuts, j = [], B
+                for m in range(n, 0, -1):
+                    i = int(back[m][j])
+                    cuts.append((i, j))
+                    j = i
+                cuts.reverse()
+                steps = []
+                for i, j in cuts:
+                    if with_strips:
+                        f = int(fold[i, j])
+                        steps.append((float(mean[f, j]), float(edge[i]), float(edge[f]), float(slope[i, j])))
+                    else:
+                        steps.append((float(mean[i, j]), float(edge[i]), None, 0.0))
+                if all(b_[0] > a_[0] for a_, b_ in zip(steps, steps[1:])):     # stairs: each step higher than the last
+                    out.append(steps)
+    if len(_STEP_MEMO) > 64:
+        _STEP_MEMO.clear()
+    _STEP_MEMO[key] = out
+    return out
+
+
+def _stairs_shape(c: Ctx, steps, flip: bool):
+    """Steps [(level, low edge, fold or None, slope)] along t (= -u when `flip`) as a shape."""
+    sg = -1.0 if flip else 1.0
+    parts = []
+    for h, _, f, A in steps:
+        if f is None or A <= 0:
+            parts.append(Plane(0, 0, h))
+        else:                                   # z = h + A (t - f) on the strip, t = sg u
+            parts.append(Env([Plane(0, 0, h), c.plane(sg * A, 0, h - A * f)], lower=True))
+    shape = parts[-1]
+    for k in range(len(steps) - 2, -1, -1):
+        riser = steps[k + 1][1]                 # in t; the cut is at u = sg * riser
+        shape = c.cut_u(sg * riser, parts[k], shape) if not flip else c.cut_u(sg * riser, shape, parts[k])
+    return shape
+
+
+def fit_stepped(c: Ctx):
+    """Two to four level roofs in a row, each higher than the last, with a wall between them; each may end
+    in a sloped strip above the wall down to the next. The count, the levels, the walls' places, the folds
+    and the strips' pitches are fitted; the count and the strips are those with the lowest BIC."""
+    best = None
+    for flip in (False, True):
+        for steps in _stairs(c, flip):
+            steps = list(steps)
+            shape = _stairs_shape(c, steps, flip)
+            score = bic(err(shape, c), n_params(shape), len(c.z))
+            for k in range(len(steps)):                      # a strip that does not pay for its two numbers goes
+                if steps[k][2] is None:
+                    continue
+                t = (-c.u if flip else c.u)
+                hi = steps[k + 1][1] if k + 1 < len(steps) else np.inf
+                m = (t >= steps[k][1]) & (t < hi)
+                trial = steps[:k] + [(float(np.median(c.z[m])) if m.any() else steps[k][0], steps[k][1], None, 0.0)] + steps[k + 1:]
+                sh2 = _stairs_shape(c, trial, flip)
+                sc2 = bic(err(sh2, c), n_params(sh2), len(c.z))
+                if sc2 < score:
+                    steps, shape, score = trial, sh2, sc2
+            if best is None or score < best[0]:
+                best = (score, shape, steps)
+    if best is None:
+        return None
+    _, shape, steps = best
+    pitches = [_deg(A) for _, _, f, A in steps if f is not None and A > 0]
+    return shape, {"levels": [round(h, 2) for h, *_ in steps], "strips": len(pitches),
+                   **({"pitch": max(pitches)} if pitches else {})}
+
+
+
 @dataclass(frozen=True)
 class Kind:
     code: int
@@ -717,6 +888,8 @@ KINDS = [
     Kind(21, "gambrel", "腰折れ屋根", "gambrel (broken pitch)", 2, fit_gambrel, True),
     Kind(23, "arch", "アーチ屋根", "arch (barrel vault)", 2, fit_arch, True),
     Kind(24, "dome", "ドーム屋根", "dome", 2, fit_dome, False),
+    Kind(101, "terrace", "段状陸屋根（斜面付）", "terrace: a level roof with a sloped strip along one edge", 2, fit_terrace, False),
+    Kind(102, "stepped", "段状陸屋根", "stepped terraces: level roofs in a row, each with or without a strip", 3, fit_stepped, False),
 ]
 LEFT_OUT = {22: "隅切屋根 corner-clipped: a clipped plan outline under gable or hip planes (fitted by those over any outline)",
             25: "シェル屋根 shell: free-form", 26: "カテナリー屋根 catenary: free-form hanging surface",
@@ -725,6 +898,8 @@ BY_NAME = {k.name: k for k in KINDS}
 ALIASES = {"box": "flat", "monopitch": "shed", "jerkinhead": "half_hip", "half-hip": "half_hip", "hip_and_gable": "irimoya"}
 NGON = {"hex_pyramid": 6, "oct_pyramid": 8}
 STEPPED = ("lean_to", "overlap", "split_ridge", "asym_lean_to")
+TERRACED = ("terrace", "stepped")           # level roofs with a strip or a wall: codes 101, 102 are ours, not PLATEAU's
+JOINED = ("flat", "terrace", "stepped")     # the kinds fitted over prisms taken together (structure.joined_groups)
 HIPPED = ("hip", "irimoya", "pyramid")     # hip lines are made to run into the outline's corners (snap_hips)
 MAX_ROOF_DEG = 60.0     # a kind whose roof has a face steeper than this over its area is not listed: that face
                         # is a wall (the mesh reads faces past about 78 deg as walls, and leaves a hole in the roof)
@@ -902,7 +1077,7 @@ def n_params(shape) -> int:
             n += (abs(A) > 1e-9) + (abs(B) > 1e-9) + 1
         else:
             n += 1
-    return n + len(cuts)
+    return int(n + len(cuts))
 
 
 CELLS_PER_SAMPLE = 25   # DSM cells (0.25 m) per independent sample: the 1.25 m median window (5 x 5 cells)

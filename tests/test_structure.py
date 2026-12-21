@@ -416,8 +416,9 @@ def test_the_roof_kinds_find_their_own_shape_first(name, truth):
 
 def test_the_code_list_is_the_plateau_one():
     from exception_agent import roofkinds as K
-    codes = sorted([k.code for k in K.KINDS] + list(K.LEFT_OUT))
+    codes = sorted([k.code for k in K.KINDS if k.name not in K.TERRACED] + list(K.LEFT_OUT))
     assert codes == list(range(1, 29)) + [9020]
+    assert sorted(k.code for k in K.KINDS if k.name in K.TERRACED) == [101, 102]      # ours: terraces
     assert K.kind_of(7).jp == "入母屋屋根" and K.kind_of("box").name == "flat"
 
 

@@ -824,6 +824,20 @@ def localize_parts(model: SurfaceModel, building: dict, th: GateThresholds, fit:
     done = [done_area is not None and shapely.intersection(a, done_area).area >= 0.5 * a.area for a in areas]
     faces_done = {n for grp, d in zip(groups, done) if d for n in grp}
     out, taken = [], set()
+    # prisms that meet at bends, taken together, before their prisms one by one (rule mode: the full list and its
+    # rule are needed to weigh a joined kind against the faces as they are)
+    if S.PRISM_PICK == "rule":
+        seen = list(building.get("parts_done") or []) + list(building.get("joined_done") or [])
+        seen_area = shapely.union_all(seen) if seen else None
+        for j, faces in enumerate(S.joined_groups(g)):
+            if not all(n in model.surfaces for n in faces):
+                continue
+            a = shapely.union_all([g.polygon(n) for n in faces])
+            if seen_area is not None and shapely.intersection(a, seen_area).area >= 0.5 * a.area:
+                continue        # taken or dismissed together already, or most of it done prism by prism
+            for r in localize_shape(model, building, th, fit, joined=faces):
+                r.severity = 2000.0 - j
+                out.append(r)
     for k, grp in enumerate(groups):
         if done[k]:
             continue            # a prism already done (kept, dismissed, set aside), whatever its faces are called now
@@ -851,10 +865,11 @@ def localize_parts(model: SurfaceModel, building: dict, th: GateThresholds, fit:
 
 
 def localize_shape(model: SurfaceModel, building: dict, th: GateThresholds, fit: FitParams,
-                   only: int | None = None) -> list[Region]:
+                   only: int | None = None, joined: list | None = None) -> list[Region]:
     """One region for the whole roof: the LLM compares the roof image with a nadir view of the
     mesh and names the prism (gable, hip, shed, box) a group of faces should be. With `only`, one
-    region for that prism alone (the parts order)."""
+    region for that prism alone (the parts order). With `joined` (faces of prisms that meet at bends,
+    structure.joined_groups), one region for those prisms taken together as a terraced kind."""
     from . import structure as S
     from . import valid as V
     st = S.state_of(model, building)
@@ -882,6 +897,11 @@ def localize_shape(model: SurfaceModel, building: dict, th: GateThresholds, fit:
     groups, how = S.prism_groups(g)
     glines = []
     groups = [grp for grp in groups if any(n in model.surfaces for n in grp)]
+    members = []
+    if joined is not None:
+        members = [f"P{k + 1} ({', '.join(grp)})" for k, grp in enumerate(groups) if set(grp) <= set(joined)]
+        groups, only = [list(joined)], 0
+    pn = (lambda k: "J") if joined is not None else (lambda k: f"P{k + 1}")
     for k, grp in enumerate(groups):
         if only is not None and k != only:
             continue
@@ -902,7 +922,7 @@ def localize_shape(model: SurfaceModel, building: dict, th: GateThresholds, fit:
             kinds = "; ".join(f"{kd.name} ({kd.jp}, code {kd.code}) {info['distance_m']:.2f} m"
                               + (f", {info['params']} free numbers (the mesh's {len(grp)} faces: {info['mesh_params']})"
                                  if "params" in info and "mesh_params" in info else "") for kd, info, _ in ranked)
-        glines.append(f"- P{k + 1}: {', '.join(grp)} ({area:.0f} m2)" + (f"; apart from the rest by a {', a '.join(apart[:4])}"
+        glines.append(f"- {pn(k)}: {', '.join(grp)} ({area:.0f} m2)" + (f"; apart from the rest by a {', a '.join(apart[:4])}"
                                                                           if apart else "")
                       + (f". {ranked_all[0][1]['prism_faces']} face(s) in the mesh, {ranked_all[0][1]['dsm_planes']} plane(s) "
                          f"in its DSM, so kinds of {ranked_all[0][1]['faces_allowed'][0]} to "
@@ -952,6 +972,24 @@ def localize_shape(model: SurfaceModel, building: dict, th: GateThresholds, fit:
         grp = groups[only]
         if not S.kinds_for(g, groups[only]):
             return []
+        if joined is not None:
+            lines = [lines[0], "Roof surfaces of the mesh (heights above the ground):", *rows,
+                     f"The faces {', '.join(grp)} are {len(members)} prisms in the DSM ({'; '.join(members)}) that meet at "
+                     "bends: the roof folds between them without a step. A plane fit leaves a terrace like this, each face "
+                     "laid through the sloped strip and part of the level roof behind it. Taken together (J below) they "
+                     "were fitted as the terraced kinds: one level roof (flat), a level roof with a sloped strip along one "
+                     "edge (terrace), level roofs in a row with a wall between them (stepped):", *glines, *gtext[-1:],
+                     "This step is about these faces taken together. If the roof image shows one terrace here (a deck "
+                     "with paving, planting, railings or equipment, with or without a band of sloped roofing along one "
+                     "edge), name all the faces and that kind with fit_prism. If the mesh as it is has the lowest BIC, or "
+                     "the image shows separately sloped roof surfaces, dismiss: the prisms then come one by one."]
+            key = "joined" + _part_key(g, grp)[len("prism"):]
+            return [Region(key=key, regime="parts", kind="prism", severity=1.0,
+                           shape=S._shapely().union_all([g.polygon(n) for n in grp]),
+                           title=f"Prisms that meet at bends ({', '.join(grp)}): are they one terrace?",
+                           lines=lines, targets=[n for n in grp if n in model.surfaces], actions=["fit_prism"],
+                           labels={n: labels[n] for n in grp if n in labels}, bbox=(x0, y0, x1, y1),
+                           data={"names": list(g.names), "group": list(grp), "joined": True, "part": key})]
         lines = [lines[0], "Roof surfaces of the mesh (heights above the ground):", *rows, *gtext[:1], *glines,
                  *gtext[-1:],
                  f"This step is about P{only + 1} alone ({', '.join(grp)}); the other prisms come in their own steps. "

@@ -1468,6 +1468,43 @@ def prism_groups(g: "Grid", min_area: float = 1.0) -> tuple[list[list[str]], dic
     return groups, how
 
 
+def joined_groups(g: "Grid") -> list[list[str]]:
+    """Prisms that meet at a bend, taken together: each list is the faces of two or more prisms of
+    prism_groups() that are linked by bends and form one connected area (largest first). A terrace whose
+    faces the plane fit tilted (each laid through the strip and part of the level roof) shows as such
+    prisms; taken together they are matched against the terraced kinds (roofkinds.JOINED)."""
+    shapely = _shapely()
+    cache = _LAST.setdefault("joined", {})
+    if id(g.rm) in cache:
+        return cache[id(g.rm)]
+    if len(cache) > 8:
+        cache.clear()
+    groups, how = prism_groups(g)
+    parent = list(range(len(groups)))
+
+    def root(k):
+        while parent[k] != k:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+    for i, A in enumerate(groups):
+        for j in range(i + 1, len(groups)):
+            if any(how.get((a, b), ("",))[0] == "bend" for a in A for b in groups[j]):
+                parent[root(j)] = root(i)
+    sets: dict = {}
+    for k, grp in enumerate(groups):
+        sets.setdefault(root(k), []).append(grp)
+    out = []
+    for parts in sets.values():
+        if len(parts) < 2:
+            continue
+        faces = sorted((n for grp in parts for n in grp), key=lambda n: (len(n), n))
+        if len(_pieces(_snap(shapely.union_all([g.polygon(n) for n in faces])))) == 1:
+            out.append(faces)
+    cache[id(g.rm)] = sorted(out, key=lambda v: -sum(g.polygon(n).area for n in v))
+    return cache[id(g.rm)]
+
+
 def ridge_axis(planes_shares, theta: float) -> float | None:
     """The building direction (theta or theta + 90 deg, radians) the ridge runs along, read from the
     DSM planes [(share, plane)]: across the direction the pitched planes rise in (share-weighted)."""
@@ -1553,8 +1590,9 @@ SHOW_KINDS = 3          # roof kinds listed for each prism (the closest to the D
 
 def kinds_for(g: "Grid", sids: list[str]) -> list:
     """The roof kinds fitted to the DSM under one prism, best first (cached per mesh state):
-    [(kind, info, score)]."""
+    [(kind, info, score)]. For prisms taken together (joined_groups) only the terraced kinds."""
     from . import roofkinds as K
+    joined = sorted(sids) in [sorted(j) for j in joined_groups(g)]
     key = (id(g.rm), tuple(sorted(sids)))
     cache = _LAST.setdefault("kinds", {})
     if key in cache:
@@ -1578,13 +1616,16 @@ def kinds_for(g: "Grid", sids: list[str]) -> list:
             nm = len(sids)                  # faces of the prism in the mesh, and planes of its DSM
             nd = sum(1 for sh, _ in shares if sh >= 0.1) or 1
             span = (max(1, min(nm, nd) - 1), max(nm, nd) + 1)
+            if joined:
+                span = (1, span[1])     # how many faces these prisms should be is the question itself
             level = all(V.pitch_of(g.plane(s)) < 3.0 for s in sids)
             out = []
             best = PRISM_PICK in ("best", "rule")
-            fits = (K.pick if best else K.rank)(x, y, z, parts[0], f.theta, axis, faces=span)
+            fits = (K.pick if best else K.rank)(x, y, z, parts[0], f.theta, axis, faces=span,
+                                                kinds=[K.BY_NAME[n] for n in K.JOINED] if joined else None)
             mesh_bic = K.bic(mesh_m, 3 * nm, len(z)) if best and mesh_m is not None else None
             for k, shape, info, sc in fits:
-                if level and k.name != "flat":
+                if level and k.name != "flat" and k.name not in K.TERRACED:
                     # a level roof stays level: only a simple kind (shed, gable, hip, pyramid) that rises 1 m
                     # or more over it may replace it, never a complex one (on case03 a lean-to and a sawtooth
                     # over level faces each cost 0.02 of hidden BMQI while fitting the DSM much better)
@@ -1637,6 +1678,8 @@ def fit_prism(rm: RoofMap, frame: V.Frame, sids: list[str], kind: str) -> PrismF
     x, y, z = frame.X[t], frame.Y[t], g.Zd[t]
     groups, how = prism_groups(g)
     mine = [grp for grp in groups if set(grp) & set(sids)]
+    if len(mine) > 1 and sorted(sids) in [sorted(j) for j in joined_groups(g)]:
+        mine = [sorted(sids)]           # prisms that meet at bends, all named: matched together
     if len(mine) > 1:
         cut = []
         for a in mine[0]:

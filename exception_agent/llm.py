@@ -88,6 +88,46 @@ class AcceptLLM:
                            "params": {**empty, "by": offer.group(1)}, "geometry": None, "diagnosis": None})
 
 
+class RuleLLM:
+    """No model: at a prism region of `--prism-pick rule` it applies the stated rule to the listed table and
+    nothing else (the lowest BIC; among kinds within 2 of it the one with the fewest numbers; dismiss when
+    the mesh as it is has the lowest BIC, or when this region was answered before). Every other region is
+    dismissed. A yardstick for what the table alone decides, without the roof image: it judges nothing."""
+
+    KIND = re.compile(r"(\w+) \([^)]*code \d+\) ([\d.]+) m, (\d+) numbers, BIC (-?[\d.]+)")
+    MESH = re.compile(r"the mesh as it is \(keep: dismiss\) ([\d.]+) m, (\d+) numbers, BIC (-?[\d.]+)")
+
+    def complete(self, messages, schema, building_id, timeout_s, images=()):
+        if "closer" in (schema.get("properties") or {}):
+            return json.dumps({"closer": "same", "reason": "rule yardstick"})
+        user = messages[-1]["content"]
+        empty = {k: None for k in schema["properties"]["params"]["anyOf"][0]["required"]}
+
+        def dismiss(why):
+            return json.dumps({"action": "dismiss", "reason": "rule yardstick", "target": None, "params": None,
+                               "geometry": None, "diagnosis": why})
+        region = re.search(r"REGION: (.*)", user)
+        named = re.search(r"Parts you may name: (.*)", user)
+        if "\n- fit_prism:" not in user or not region or not named:
+            return dismiss("the rule yardstick answers prism regions only")
+        text = user[region.start():]
+        if "Earlier tries on this region:" in text:
+            return dismiss("answered before")
+        table = text[:text.index("Parts you may name:")]
+        line = next((ln for ln in table.splitlines() if ln.startswith("- ") and "BIC" in ln), "")
+        kinds = [(float(b), int(n), name) for name, _, n, b in self.KIND.findall(line)]
+        mesh = self.MESH.search(line)
+        if not kinds:
+            return dismiss("no kind is listed")
+        low = min(kinds)[0]
+        bic, _, name = min((k for k in kinds if k[0] <= low + 2.0), key=lambda k: (k[1], k[0]))
+        if mesh and float(mesh.group(3)) <= bic:
+            return dismiss("the mesh as it is has the lowest BIC")
+        return json.dumps({"action": "fit_prism", "reason": f"rule yardstick: {name}, BIC {bic:.1f}", "target": None,
+                           "params": {**empty, "surfaces": [n.strip() for n in named.group(1).split(",") if n.strip()],
+                                      "by": name}, "geometry": None, "diagnosis": None})
+
+
 class OpenAICompatLLM:
     """Chat-completions client for a local OpenAI-compatible server.
 

@@ -26,7 +26,7 @@ from .gate import SCORERS, make_gate
 from .harness import Harness
 from .import_cases import import_case
 from .llm import (ANTHROPIC_MODEL, EFFORTS, AcceptLLM, AnthropicLLM, ClaudeCodeLLM, HandoffLLM, LLMError,
-                  OpenAICompatLLM, StubLLM)
+                  OpenAICompatLLM, RuleLLM, StubLLM)
 from . import valid as V
 
 DEFAULT_MODEL = "Qwen3.8-Flash-Next"
@@ -157,6 +157,8 @@ def run(a: argparse.Namespace) -> Path:
 
     if a.llm == "accept":
         llm = AcceptLLM()
+    elif a.llm == "rule":
+        llm = RuleLLM()
     elif a.llm == "stub":
         llm = StubLLM(json.loads(a.stub_script.read_text()) if a.stub_script else {})
     elif online:
@@ -247,13 +249,15 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--queue", type=Path, default=Path("data/queue12"))
     p.add_argument("--out", type=Path, default=Path("runs/qwen12"))
     p.add_argument("--fresh", action="store_true", help="move an existing --out aside instead of stopping")
-    p.add_argument("--llm", choices=["openai", "anthropic", "claude-code", "handoff", "stub", "accept"],
+    p.add_argument("--llm", choices=["openai", "anthropic", "claude-code", "handoff", "stub", "accept", "rule"],
                    default="openai",
                    help="openai = a local OpenAI-compatible server; anthropic = Claude through the Claude API "
                         "(online, no GPU); claude-code = Claude through the `claude` command on the account signed "
                         "in there; handoff = requests written to --handoff-dir, answered by an agent or a person "
                         "(python -m exception_agent.handoff); accept = no model: every surfaces or underfit region is answered with what it offers and "
-                        "the shape region is dismissed (a yardstick)")
+                        "the shape region is dismissed (a yardstick); rule = no model: with --prism-pick rule, each "
+                        "prism region is answered by the stated rule on its table alone (lowest BIC, the simpler kind "
+                        "within 2, dismiss when the mesh as it is has the lowest), every other region dismissed")
     p.add_argument("--stub-script", type=Path, help="stub LLM only: JSON {building_id: [actions]}")
     p.add_argument("--handoff-dir", type=Path, help="handoff only: folder for request_NNN.json / answer_NNN.json")
     p.add_argument("--base-url", help="default http://localhost:8000/v1 (openai) or the Claude API (anthropic)")

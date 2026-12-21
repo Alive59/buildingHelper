@@ -320,7 +320,16 @@ for a queue). Per building:
    sawtooth, hexagonal and octagonal pyramid, M, offset gable with lean-to, split ridge, overlapping
    slopes, gambrel; arch and dome as flat facets; left out: corner-clipped, shell, catenary,
    membrane, other, unknown) along the building's directions, the ridge across the direction the
-   DSM planes rise in, and lists the three closest to the DSM. The simple kinds (flat, shed, gable,
+   DSM planes rise in, and lists the three closest to the DSM. Two kinds are not in the code list
+   (codes 101 and 102 are the harness's own): `terrace`, a level roof with a sloped strip along one
+   edge (its level, the fold's place, the strip's pitch: 3 numbers), and `stepped`, two to four level
+   roofs in a row, each with or without such a strip (a level per step, a wall place between steps,
+   two numbers per strip; the count of steps and which steps carry a strip are whichever gives the
+   lowest BIC). They are fitted, listed and ranked with the other kinds, with no test of their own:
+   a terrace is taken where its row wins the table and the LLM picks it. A staircase the start mesh
+   cuts with tilted faces falls into several prisms that meet at bends; such prisms (two or more,
+   connected) are also offered once together, first, with the kinds flat, terrace and stepped
+   fitted over all their faces and the faces as they are as a row; dismissed, they come one by one. The simple kinds (flat, shed, gable,
    hip, pyramid) are closed-form fits; every other kind is refined after its first fit (all its
    slopes, heights and line places moved together by Powell search, its lines kept). A more
    complex kind is listed only when its distance is at most 92 % of, and 0.002 m below, the best

@@ -372,7 +372,10 @@ class RepairHarness(Harness):
                         raise RejectedOutput("no region is open, so there is nothing to dismiss")
                     dismissed[region.key] = {"step": step, "regime": regime, "kind": region.kind,
                                              "title": region.title, "diagnosis": action["diagnosis"]}
-                    if region.kind == "prism" and region.shape is not None:
+                    if region.kind == "prism" and (region.data or {}).get("joined") and region.shape is not None:
+                        # prisms joined at bends, dismissed together: they still come one by one
+                        building.setdefault("joined_done", []).append(region.shape)
+                    elif region.kind == "prism" and region.shape is not None:
                         building["parts_done"].append(region.shape)    # dismissed: this prism is done
                     elif regime in ("surfaces", "underfit", "lines", "parts", "terraces") and region.shape is not None:
                         self._dismissed_places.append((step, region.shape, action["diagnosis"]))
@@ -959,6 +962,9 @@ class RepairHarness(Harness):
             groups, _ = S.prism_groups(g)
             groups = [grp for grp in groups if any(n in model.surfaces for n in grp)]
             only = (region.data or {}).get("index") if region.kind == "prism" else None
+            joined = region.kind == "prism" and bool((region.data or {}).get("joined"))
+            if joined:
+                groups, only = [list(region.data["group"])], 0
             shown = 0
             for k, grp in enumerate(groups):
                 if shown >= most:
@@ -994,9 +1000,10 @@ class RepairHarness(Harness):
                     names.append(f"{kd.name} ({kd.jp}) {info['distance_m']:.2f} m")
                 if len(tiles) < 2:
                     continue
-                shot = path.with_name(path.stem.replace("_nadir", "") + f"_kinds_P{k + 1}.png")
+                pname = "J" if joined else f"P{k + 1}"
+                shot = path.with_name(path.stem.replace("_nadir", "") + f"_kinds_{pname}.png")
                 if tiles_png(tiles, shot):
-                    out.append((f"Prism P{k + 1} ({', '.join(grp)}, tinted) from the south-west, left to right: "
+                    out.append((("The joined prisms" if joined else f"Prism {pname}") + f" ({', '.join(grp)}, tinted) from the south-west, left to right: "
                                 + "; ".join(names) + ":", str(shot)))
                     shown += 1
         except Exception:
