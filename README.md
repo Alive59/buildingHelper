@@ -327,9 +327,12 @@ for a queue). Per building:
    two numbers per strip; the count of steps and which steps carry a strip are whichever gives the
    lowest BIC). They are fitted, listed and ranked with the other kinds, with no test of their own:
    a terrace is taken where its row wins the table and the LLM picks it. A staircase the start mesh
-   cuts with tilted faces falls into several prisms that meet at bends; such prisms (two or more,
-   connected) are also offered once together, first, with the kinds flat, terrace and stepped
-   fitted over all their faces and the faces as they are as a row; dismissed, they come one by one. The simple kinds (flat, shed, gable,
+   cuts with tilted faces falls into several prisms. Neighbouring prisms are therefore also offered
+   once together, first, where one terraced roof over both (the best of flat, terrace and stepped
+   fitted over all their faces) has a lower BIC than the two apart, each apart being the better of
+   its own terraced fit and its faces as they are; the pair that gains the most is joined first,
+   and so on until no pair gains. The region lists the three kinds over all the faces and the faces
+   as they are as a row; dismissed, the prisms come one by one. The simple kinds (flat, shed, gable,
    hip, pyramid) are closed-form fits; every other kind is refined after its first fit (all its
    slopes, heights and line places moved together by Powell search, its lines kept). A more
    complex kind is listed only when its distance is at most 92 % of, and 0.002 m below, the best

@@ -1468,39 +1468,90 @@ def prism_groups(g: "Grid", min_area: float = 1.0) -> tuple[list[list[str]], dic
     return groups, how
 
 
-def joined_groups(g: "Grid") -> list[list[str]]:
-    """Prisms that meet at a bend, taken together: each list is the faces of two or more prisms of
-    prism_groups() that are linked by bends and form one connected area (largest first). A terrace whose
-    faces the plane fit tilted (each laid through the strip and part of the level roof) shows as such
-    prisms; taken together they are matched against the terraced kinds (roofkinds.JOINED)."""
+def _terraced_cost(g: "Grid", prisms: list[list[str]]):
+    """Over the DSM cells under `prisms` (lists of faces; together one connected area): (the lowest BIC
+    among the terraced kinds of roofkinds.JOINED, the BIC of the faces as they are). The cells are those
+    inside each prism, the same whether the prisms are fitted apart or together, so that the two can be
+    compared. None where the area is not connected or has too few cells to fit."""
+    from . import roofkinds as K
     shapely = _shapely()
+    f = g.f
+    faces = [n for grp in prisms for n in grp]
+    parts = _pieces(_snap(shapely.union_all([g.polygon(n) for n in faces])))
+    if len(parts) != 1:
+        return None
+    _, ndimage = V._deps()
+    t = np.zeros(g.G.shape, bool)
+    for grp in prisms:
+        inside = np.zeros(g.G.shape, bool)
+        for n in grp:
+            inside |= g.mask(n)
+        t |= ndimage.binary_erosion(inside, np.ones((3, 3), bool))
+    t &= f.inside & ~f.edge & np.isfinite(g.Zd)
+    if t.sum() < 12:
+        return None
+    x, y, z = f.X[t], f.Y[t], g.Zd[t]
+    fits = K.pick(x, y, z, parts[0], f.theta, None, kinds=[K.BY_NAME[n] for n in K.JOINED])
+    mesh_m = g.distance(t)
+    if not fits or mesh_m is None:
+        return None
+    return fits[0][2]["bic"], K.bic(mesh_m, 3 * len(faces), len(z))
+
+
+def joined_groups(g: "Grid") -> list[list[str]]:
+    """Neighbouring prisms that fit one terraced roof together: each list is the faces of two or more
+    prisms of prism_groups() (largest first). No relation between the prisms decides it and no limit of
+    its own: two neighbours are taken together when the best terraced kind (roofkinds.JOINED: one level
+    roof, a level roof with a strip, level roofs in a row) fitted over both has a lower BIC than the two
+    apart, each apart being the better of its own terraced fit and its faces as they are. The pair that
+    gains the most is joined first, and so on until no pair gains. A terrace the plane fit cut into
+    tilted faces (each laid through the strip and part of the level roof) is found this way: one level
+    and one fold over all of it need fewer numbers than a plane per face."""
     cache = _LAST.setdefault("joined", {})
     if id(g.rm) in cache:
         return cache[id(g.rm)]
     if len(cache) > 8:
         cache.clear()
     groups, how = prism_groups(g)
-    parent = list(range(len(groups)))
+    # kept across the steps of a building by what was fitted (the DSM, each face's outline and plane): after an
+    # edit most prisms are as they were
+    memo = _LAST.setdefault("terraced", {})
+    if len(memo) > 4000:
+        memo.clear()
+    dsm = (g.Zd.shape, round(float(np.nansum(g.Zd)), 3))
+    face = {n: (g.polygon(n).wkb, tuple(round(float(v), 6) for v in g.plane(n))) for grp in groups for n in grp}
 
-    def root(k):
-        while parent[k] != k:
-            parent[k] = parent[parent[k]]
-            k = parent[k]
-        return k
-    for i, A in enumerate(groups):
-        for j in range(i + 1, len(groups)):
-            if any(how.get((a, b), ("",))[0] == "bend" for a in A for b in groups[j]):
-                parent[root(j)] = root(i)
-    sets: dict = {}
-    for k, grp in enumerate(groups):
-        sets.setdefault(root(k), []).append(grp)
-    out = []
-    for parts in sets.values():
-        if len(parts) < 2:
-            continue
-        faces = sorted((n for grp in parts for n in grp), key=lambda n: (len(n), n))
-        if len(_pieces(_snap(shapely.union_all([g.polygon(n) for n in faces])))) == 1:
-            out.append(faces)
+    def cost(ks):                       # ks: indices of prisms
+        key = (dsm, tuple(sorted(face[n] for k in ks for n in groups[k])))
+        if key not in memo:
+            memo[key] = _terraced_cost(g, [groups[k] for k in sorted(ks)])
+        return memo[key]
+
+    def apart(ks):                      # too few cells to fit: nothing to lose or gain there
+        c = cost(ks)
+        return 0.0 if c is None else min(c)
+    sets = [[k] for k in range(len(groups))]
+    while len(sets) > 1:
+        best = None
+        for i, A in enumerate(sets):
+            for j in range(i + 1, len(sets)):
+                B = sets[j]
+                if not any((a, b) in how for ka in A for kb in B for a in groups[ka] for b in groups[kb]):
+                    continue
+                both = cost(A + B)
+                if both is None:
+                    continue
+                gain = apart(A) + apart(B) - both[0]
+                if gain > 0 and (best is None or gain > best[0]):
+                    best = (gain, i, j)
+        if best is None:
+            break
+        _, i, j = best
+        sets[i] = sets[i] + sets[j]
+        del sets[j]
+    count = [len(ks) for ks in sets]
+    sets = [[n for k in ks for n in groups[k]] for ks in sets]
+    out = [sorted(faces, key=lambda n: (len(n), n)) for faces, c in zip(sets, count) if c >= 2]
     cache[id(g.rm)] = sorted(out, key=lambda v: -sum(g.polygon(n).area for n in v))
     return cache[id(g.rm)]
 

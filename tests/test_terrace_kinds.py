@@ -1,5 +1,6 @@
 """Terraces through the prism matching: the kinds "terrace" and "stepped" (roofkinds.py), listed and ranked
-with the other kinds, and prisms that meet at bends taken together (structure.joined_groups)."""
+with the other kinds, and neighbouring prisms taken together where one terraced roof over them has the lower
+BIC (structure.joined_groups)."""
 import numpy as np
 import pytest
 
@@ -10,7 +11,7 @@ from exception_agent import roofkinds as K
 from exception_agent import structure as S
 from exception_agent.llm import RuleLLM
 from exception_agent.roofmap import Cell, RoofMap
-from test_structure import act, frame, gable, run, two_levels
+from test_structure import act, frame, gable, hip_and_box, hip_mesh, run, two_levels
 from test_terraces import as_fitted, stairs
 
 
@@ -66,9 +67,9 @@ def test_a_level_face_over_a_tread_and_its_strip_lists_the_terrace_first(rule):
 
 
 def test_the_loop_fits_a_terrace_picked_from_the_prism_list(tmp_path):
-    script = [act("dismiss", diagnosis="level"), act("fit_prism", surfaces=["R2"], by="terrace")]
-    outcome, steps, final = run(tmp_path, stairs, script + [act("dismiss", diagnosis="x")] * 12, as_fitted(), prism_pick="rule")
-    step = next(s for s in steps if s["action"]["action"] == "fit_prism")
+    outcome, steps, final = run(tmp_path, stairs, [], as_fitted(), llm=RuleLLM(), prism_pick="rule")
+    step = next(s for s in steps if s["action"]["action"] == "fit_prism" and s["action"]["params"]["by"] == "terrace")
+    assert len(step["action"]["params"]["surfaces"]) == 1         # the level face over the lower tread and its strip
     assert step["result"] == "kept" and "terrace (" in step["prompt"][1]["content"]
     assert final.top_z_at(15, 9.0) == pytest.approx(6.0, abs=0.05) and final.top_z_at(15, 11.5) == pytest.approx(5.6, abs=0.1)
 
@@ -84,7 +85,7 @@ def cut_in_two_prisms():
 
 @pytest.fixture
 def bends(monkeypatch):
-    """R3 meets R4 and R5 at bends (as tilted faces of one terrace do on a real DSM): two prisms."""
+    """R3 meets R4 and R5 at bends (as tilted faces of one terrace do on a real DSM): two prisms, [R3] and [R4, R5]."""
     orig = S.prism_groups
 
     def bent(g, min_area=1.0):
@@ -97,7 +98,7 @@ def bends(monkeypatch):
     monkeypatch.setattr(S, "prism_groups", bent)
 
 
-def test_prisms_that_meet_at_bends_are_matched_together_as_terraced_kinds(bends, rule):
+def test_two_prisms_of_one_terrace_are_matched_together_as_terraced_kinds(bends, rule):
     g = S.Grid(frame(stairs), cut_in_two_prisms())
     assert S.joined_groups(g) == [["R3", "R4", "R5"]]
     rows = S.kinds_for(g, ["R3", "R4", "R5"])
@@ -110,7 +111,7 @@ def test_the_loop_asks_about_joined_prisms_first_and_then_one_by_one(bends, tmp_
     script = [act("fit_prism", surfaces=["R3", "R4", "R5"], by="terrace")] + [act("dismiss", diagnosis="x")] * 12
     outcome, steps, final = run(tmp_path / "a", stairs, script, cut_in_two_prisms(), prism_pick="rule")
     first = steps[0]
-    assert first["region"]["title"].startswith("Prisms that meet at bends (R3, R4, R5)") and first["result"] == "kept"
+    assert first["region"]["title"].startswith("Neighbouring prisms (R3, R4, R5)") and first["result"] == "kept"
     assert "the terraced kinds" in first["prompt"][1]["content"]
     assert any(label.startswith("The joined prisms") for label, _ in first["images"])
     for x in (5, 15):
@@ -118,7 +119,7 @@ def test_the_loop_asks_about_joined_prisms_first_and_then_one_by_one(bends, tmp_
     assert not any(set((s["region"] or {}).get("targets") or []) & {"R3", "R4", "R5"} for s in steps[1:])
     outcome, steps, _ = run(tmp_path / "b", stairs, [act("dismiss", diagnosis="x")] * 12, cut_in_two_prisms(), prism_pick="rule")
     titles = [s["region"]["title"] for s in steps]
-    assert titles[0].startswith("Prisms that meet at bends") and sum(t.startswith("Prisms that meet") for t in titles) == 1
+    assert titles[0].startswith("Neighbouring prisms") and sum(t.startswith("Neighbouring prisms") for t in titles) == 1
     assert any(t.startswith("Prism P") and "(R3)" in t for t in titles)              # dismissed together: still one by one
 
 
@@ -129,3 +130,13 @@ def test_the_rule_stand_in_takes_the_lowest_bic_row_and_leaves_the_rest(bends, t
     assert sorted(fits[0]["action"]["params"]["surfaces"]) == ["R3", "R4", "R5"]
     assert all(s["action"]["action"] in ("fit_prism", "dismiss") for s in steps)
     assert final.top_z_at(5, 5.0) == pytest.approx(9.0, abs=0.05)
+
+
+def test_level_roofs_side_by_side_and_a_hip_beside_a_level_roof_are_not_taken_together():
+    """One terraced roof over both must have the lower BIC than the two apart, on the same cells: two level
+    roofs with a wall between them are as well off apart, and nothing terraced fits a hip."""
+    two = RoofMap([Cell("R1", shapely.box(0, 0, 12, 12), (0, 0, 5.0), "R1"),
+                   Cell("R2", shapely.box(12, 0, 20, 12), (0, 0, 7.0), "R2")], 0.0)
+    assert S.joined_groups(S.Grid(frame(two_levels), two)) == []
+    assert S.joined_groups(S.Grid(frame(hip_and_box), hip_mesh())) == []
+    assert S.joined_groups(S.Grid(frame(stairs), as_fitted())) == []          # each prism there is a terrace of its own

@@ -373,7 +373,7 @@ class RepairHarness(Harness):
                     dismissed[region.key] = {"step": step, "regime": regime, "kind": region.kind,
                                              "title": region.title, "diagnosis": action["diagnosis"]}
                     if region.kind == "prism" and (region.data or {}).get("joined") and region.shape is not None:
-                        # prisms joined at bends, dismissed together: they still come one by one
+                        # neighbouring prisms asked about together, dismissed: they still come one by one
                         building.setdefault("joined_done", []).append(region.shape)
                     elif region.kind == "prism" and region.shape is not None:
                         building["parts_done"].append(region.shape)    # dismissed: this prism is done

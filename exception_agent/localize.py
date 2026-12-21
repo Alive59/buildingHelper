@@ -824,7 +824,7 @@ def localize_parts(model: SurfaceModel, building: dict, th: GateThresholds, fit:
     done = [done_area is not None and shapely.intersection(a, done_area).area >= 0.5 * a.area for a in areas]
     faces_done = {n for grp, d in zip(groups, done) if d for n in grp}
     out, taken = [], set()
-    # prisms that meet at bends, taken together, before their prisms one by one (rule mode: the full list and its
+    # neighbouring prisms that fit one terraced roof, taken together, before their prisms one by one (rule mode: the full list and its
     # rule are needed to weigh a joined kind against the faces as they are)
     if S.PRISM_PICK == "rule":
         seen = list(building.get("parts_done") or []) + list(building.get("joined_done") or [])
@@ -868,7 +868,7 @@ def localize_shape(model: SurfaceModel, building: dict, th: GateThresholds, fit:
                    only: int | None = None, joined: list | None = None) -> list[Region]:
     """One region for the whole roof: the LLM compares the roof image with a nadir view of the
     mesh and names the prism (gable, hip, shed, box) a group of faces should be. With `only`, one
-    region for that prism alone (the parts order). With `joined` (faces of prisms that meet at bends,
+    region for that prism alone (the parts order). With `joined` (faces of neighbouring prisms,
     structure.joined_groups), one region for those prisms taken together as a terraced kind."""
     from . import structure as S
     from . import valid as V
@@ -974,9 +974,10 @@ def localize_shape(model: SurfaceModel, building: dict, th: GateThresholds, fit:
             return []
         if joined is not None:
             lines = [lines[0], "Roof surfaces of the mesh (heights above the ground):", *rows,
-                     f"The faces {', '.join(grp)} are {len(members)} prisms in the DSM ({'; '.join(members)}) that meet at "
-                     "bends: the roof folds between them without a step. A plane fit leaves a terrace like this, each face "
-                     "laid through the sloped strip and part of the level roof behind it. Taken together (J below) they "
+                     f"The faces {', '.join(grp)} are {len(members)} neighbouring prisms in the DSM "
+                     f"({'; '.join(members)}). One terraced roof fitted over all of them has a lower BIC than the prisms "
+                     "apart. A plane fit leaves a terrace like this, each face laid through the sloped strip and part of "
+                     "the level roof behind it. Taken together (J below) they "
                      "were fitted as the terraced kinds: one level roof (flat), a level roof with a sloped strip along one "
                      "edge (terrace), level roofs in a row with a wall between them (stepped):", *glines, *gtext[-1:],
                      "This step is about these faces taken together. If the roof image shows one terrace here (a deck "
@@ -986,7 +987,7 @@ def localize_shape(model: SurfaceModel, building: dict, th: GateThresholds, fit:
             key = "joined" + _part_key(g, grp)[len("prism"):]
             return [Region(key=key, regime="parts", kind="prism", severity=1.0,
                            shape=S._shapely().union_all([g.polygon(n) for n in grp]),
-                           title=f"Prisms that meet at bends ({', '.join(grp)}): are they one terrace?",
+                           title=f"Neighbouring prisms ({', '.join(grp)}): are they one terraced roof?",
                            lines=lines, targets=[n for n in grp if n in model.surfaces], actions=["fit_prism"],
                            labels={n: labels[n] for n in grp if n in labels}, bbox=(x0, y0, x1, y1),
                            data={"names": list(g.names), "group": list(grp), "joined": True, "part": key})]
